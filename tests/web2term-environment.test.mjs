@@ -9,7 +9,6 @@ import { Script } from 'node:vm'
 import ts from 'typescript'
 import { taskContextModule } from './fixtures/task-context-module.mjs'
 
-const forbidden = () => { throw new Error('Real I/O is forbidden in this test') }
 function load(relative, dependencies = {}, desktop = 'win32') {
   const exports = {}
   const source = readFileSync(new URL(relative, import.meta.url), 'utf8')
@@ -28,8 +27,16 @@ const files = load('../src/shared/file-requests.ts')
 const backgroundTasks = load('../src/shared/background-tasks.ts', { './autonomous-task': taskContextModule })
 const types = load('../src/shared/types.ts', { './file-requests': files, './background-tasks': backgroundTasks })
 const platforms = load('../src/shared/platforms.ts', { './types': types })
-const protocol = load('../src/shared/computer-use-protocol.ts')
-const computerUse = load('../src/shared/computer-use.ts', { './computer-use-protocol': protocol })
+const tools = load('../src/shared/tool-prompts.ts', { './types': types })
+// Exercise the actual environment and prompt paths in isolation from unrelated desktop services.
+const source = ts.createSourceFile('runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
+const cls = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
+const methods = ['probeEnvironment', 'targetAvailableForExecution', 'getRemoteRipgrepState', 'syncRemoteRipgrep', 'refreshDirectoryNotes',
+  'syncEnvironmentWithMountedTerminals', 'toolPrompt', 'toolPreferences', 'anyTerminalSupportsFiles']
+const body = methods.map(name => cls.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
+const runtimeScript = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtime`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 }
+}).outputText)
 const REPORT = 'OSCAP=Ubuntu 26.04.1 LTS|OSVER=7.0.0-38-generic|ARCH=x86_64|SHELLP=/usr/bin/bash|SHELLV=GNU bash, version 5.3.9|CWD=/home/fixture'
 const result = (output, patch = {}) => ({ output, exitCode: 0, rejected: false, interrupted: false,
   timedOut: false, sessionLost: false, cwd: '/home/fixture', ...patch })
@@ -57,33 +64,16 @@ function fixture({ transport = 'web2term', desktop = 'win32', output = REPORT, f
     'node:os': { arch: () => 'x64', homedir: () => desktop === 'darwin' ? '/Users/desktop' : 'C:\\Users\\desktop', release: () => 'desktop-version' },
     './posix-shell': { localPosixShellPath: () => '/bin/zsh' }, '../shared/types': types
   }, desktop)
-  const { SessionRuntime } = load('../src/main/session-runtime.ts', {
-    '../shared/focus-token-usage': {},
-  './computer-recovery': {},
-    './task-coordinator': {},
-    './computer-use-tool': {},
-    './task-progression': {},
-    './task-background-wait': {},
-    './task-continuity': {},
-    '../shared/computer-use-protocol': protocol,
-    'node:crypto': { randomUUID: forbidden }, 'mysql2/promise': { createConnection: forbidden },
-    './mysql-field-value': {}, electron: {}, './command-log': {},
-    './focus-chat': {}, './focus-attachments': {}, './focus-chat-log': {}, '../shared/focus-chat': {},
-    './project-rule-migration': {},
-    '../shared/types': types, '../shared/platforms': platforms, '../shared/computer-use': computerUse, './file-access': {},
-    'node:os': { homedir: forbidden }, './commands': {}, './db': {}, './nacos-view': {},
-    './mysql-table-rows': {}, './redis-reader': {}, './embed': {}, './environment': environment,
-    './shell': { resolvePowerShell: () => 'powershell.exe' }, './ssh': {}, './web2term-shell': {}, './terminal-notes': {},
-    './background-tasks': {}, './background-task-results': {}, '../shared/background-tasks': {}, './extra-terminals': {}, 'node:fs/promises': {}, '../shared/deepseek-question': {}
-  }, desktop)
-  const runtime = Object.create(SessionRuntime.prototype)
+  const Runtime = runtimeScript.runInNewContext({ ...types, ...environment, ...tools, console, resolvePowerShell: () => 'powershell.exe' })
+  const runtime = new Runtime()
   const prompts = new Map()
   const events = []
   const remote = { alive: true, cwd: '/home/fixture' }
   let probeCalls = 0
   Object.assign(runtime, {
     remoteRipgrep: new progressVmModules['./remote-ripgrep'].RemoteRipgrepSetup(state => events.push({ channel: types.IpcChannels.remoteRipgrepChanged, payload: state })),
-    computerUseTool: { definitions: () => [] },
+    mountedTerminals: { hasAny: () => false, ids: () => [] }, syncActiveCommandBadge() {},
+    conversationTools: { read: () => ({ fileReadingEnabled: true, backgroundTasksEnabled: true }) },
     id: 'environment-fixture', disposed: false,
     web2term: transport === 'web2term' ? { ...remote, connectionKey: remote, hostId: 'web2term:fixture',
       binding: { deviceName: 'Private device name', agentId: 'private-device-id' } } : null,
@@ -121,14 +111,14 @@ test('web2term on a Windows desktop uses the remote Linux report and updates eve
   assert.equal(runtime.environmentScope.hostId, 'web2term:fixture')
   assert.equal(prompts.size, platforms.CHAT_PLATFORMS.length)
   for (const parts of prompts.values()) {
-    assert.ok(parts.basePrompt.includes('当前使用 Linux / POSIX Shell'))
+    assert.ok(parts.basePrompt.includes('直接写 shell 命令'))
     assert.ok(parts.basePrompt.includes('Ubuntu 26.04.1 LTS'))
     assert.ok(parts.basePrompt.includes('/usr/bin/bash'))
     assert.ok(parts.basePrompt.includes('/home/fixture'))
     assert.ok(parts.basePrompt.endsWith('directory-specific guidance'))
-    assert.ok(parts.toolPrompt.includes('【工具：background_task】'))
-    assert.ok(!parts.toolPrompt.includes('【工具：read_files】'))
-    assert.ok(!parts.basePrompt.includes('【工具：background_task】'))
+    assert.ok(parts.toolPrompt.includes('- background_task：'))
+    assert.ok(!parts.toolPrompt.includes('- read_files：'))
+    assert.ok(!parts.basePrompt.includes('- background_task：'))
     for (const privateValue of ['Private device name', 'private-device-id', 'Private SSH name', 'private-ssh-address', 'C:\\Users\\desktop']) {
       assert.ok(!parts.prefix.includes(privateValue))
     }
@@ -143,7 +133,7 @@ test('web2term results never inherit local macOS defaults either', async () => {
   assert.equal(info.remoteName, 'Private device name')
   assert.equal(info.shellPath, '/usr/bin/bash')
   assert.equal(runtime.environmentScope.scope, 'ssh')
-  for (const parts of prompts.values()) assert.ok(parts.basePrompt.includes('当前使用 Linux / POSIX Shell'))
+  for (const parts of prompts.values()) assert.ok(parts.basePrompt.includes('直接写 shell 命令'))
 })
 
 test('remote search capability replaces a previously available desktop tool and legacy reports stay unknown', async () => {
@@ -172,7 +162,7 @@ test('SSH and local Windows/macOS probes keep their existing parsers and prompt 
   const mac = fixture({ transport: 'local', desktop: 'darwin', output: 'OSCAP=macOS|OSVER=15.0|ARCH=arm64|SHELLP=/bin/zsh|SHELLV=5.9|CWD64=L1VzZXJzL2Rlc2t0b3A=' })
   assert.equal((await mac.runtime.probeEnvironment()).osCaption, 'macOS')
   assert.equal(mac.runtime.environment.workingDirectory, '/Users/desktop')
-  for (const parts of mac.prompts.values()) assert.ok(parts.basePrompt.includes('当前使用 macOS Shell'))
+  for (const parts of mac.prompts.values()) assert.ok(parts.basePrompt.includes('macOS 用 BSD 参数'))
 })
 
 test('closed web2term sessions do not probe or fall back to the local desktop', async () => {

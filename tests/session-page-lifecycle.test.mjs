@@ -34,9 +34,9 @@ const preparedPlatforms = new WeakSet()
 const path = '../src/main/session-runtime.ts'
 const source = ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.ES2022, true)
 const declaration = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
-const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'sendGroupTurn', 'taskRunning', 'getAutonomousTask',
+const methods = ['activeEmbed', 'loadEmbed', 'attach', 'setActive', 'reloadLoadedPage', 'summary', 'ensureLoadedForGroup', 'sendGroupTurn', 'taskRunning', 'getAutonomousTask',
   'hasActiveRuntimeWork', 'activeBackgroundTasks', 'pendingWorkReasons', 'hasPendingWork', 'loadedPagesIdle', 'canUnloadChatPages', 'unloadChatPages', 'activateAccount', 'detachAccountPage', 'releaseAccount',
-  'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications', 'switchGroupIdentity', 'assertAccountSwitchIdle', 'interruptGroupTurn']
+  'restoreBackgroundTasks', 'cancelBackgroundAccountNotifications', 'switchGroupIdentity', 'assertAccountSwitchIdle', 'interruptGroupTurn', 'clearGroupTask']
 const body = methods.map(name => declaration.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
 const sharedPlatformAccounts = {}
 const sharedPlatformAccountsPath = '../src/shared/platform-accounts.ts'
@@ -78,6 +78,7 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
           preparedPlatforms.delete(slot.platform)
           events.push(['open', slot.url]); loaded = true
         },
+        setBounds() {}, setVisible() {}, setIdleBackgroundThrottling() {},
         reload() { if (loaded) events.push(['reload']) },
         destroy(parent) { assert.equal(parent, window); events.push(['close']); loaded = false },
         contents: () => loaded ? contents : null,
@@ -100,6 +101,58 @@ function fixture(platform = platforms.CHATGPT_PLATFORM) {
   })
   return { runtime, window, events, entry, runner, ssh }
 }
+
+test('restoring 100 local sessions starts only the selected terminal, even with eager page loading', () => {
+  for (const preload of [false, true]) {
+    const probes = []
+    const sessions = Array.from({ length: 100 }, (_, id) => {
+      const f = fixture()
+      f.ssh.getState = () => ({ attached: false, status: 'disconnected' })
+      f.runtime.probeEnvironment = async () => { probes.push(id) }
+      f.runtime.attach(f.window, preload)
+      assert.equal(f.runtime.summary().hasLoadedChatPages, preload)
+      return f.runtime
+    })
+    assert.deepEqual(probes, [])
+    sessions[42].setActive(true)
+    sessions[42].setActive(true)
+    assert.deepEqual(probes, [42])
+    sessions[42].setActive(false)
+    sessions[9].setActive(true)
+    sessions[9].setActive(false)
+    sessions[42].setActive(true)
+    assert.deepEqual(probes, [42, 9])
+  }
+})
+
+test('a background group member requests its terminal once and keeps it on selection', () => {
+  for (const preload of [false, true]) {
+    const { runtime, window, ssh } = fixture()
+    ssh.getState = () => ({ attached: false, status: 'disconnected' })
+    let probes = 0
+    runtime.probeEnvironment = async () => { probes++ }
+    runtime.attach(window, preload)
+    assert.equal(probes, 0)
+    runtime.ensureLoadedForGroup()
+    runtime.ensureLoadedForGroup()
+    assert.equal(runtime.active, false)
+    assert.equal(probes, 1)
+    runtime.setActive(true)
+    assert.equal(probes, 1)
+  }
+})
+
+test('SSH reconnects and web2term keep ownership of their own environment probes', () => {
+  for (const transport of ['connecting', 'connected', 'web2term']) {
+    const { runtime, window, ssh } = fixture()
+    ssh.getState = () => ({ status: transport, attached: transport !== 'web2term' })
+    if (transport === 'connected') runtime.remoteShell = { alive: true }
+    if (transport === 'web2term') runtime.web2term = { alive: false }
+    runtime.probeEnvironment = () => assert.fail('unexpected startup probe')
+    runtime.attach(window, true)
+    runtime.setActive(true)
+  }
+})
 
 test('restart checks detect pending work and unsafe pages without loading cold sessions', async () => {
   const f = fixture()

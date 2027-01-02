@@ -26,7 +26,8 @@ import { confirmPortableUpdateStartup, requestPortableRestart } from './portable
 import { importedWorkspaceReport, previewInstalledImport, stageInstalledImport } from './portable-import'
 import type { PortableLocalConfiguration, PortableRecoveryItem } from '../shared/portable-workspace'
 import { portableImportBlockerMessage } from '../shared/portable-workspace'
-import { registerDesktopNotifications } from './desktop-notifications'
+import { registerDesktopNotifications, showDesktopNotification } from './desktop-notifications'
+import { messageMentionsUser } from '../shared/community-chat'
 import { validSshTextFileTarget } from '../shared/ssh-file-edit'
 import type { SshTextFileTarget, SshTextFileSaveRequest } from '../shared/ssh-file-edit'
 import type { SshMonitorRequest, SshMonitorResult } from '../shared/ssh-monitor'
@@ -62,6 +63,7 @@ import { ReleaseNotesService } from './release-notes'
 import { DeepSeekModelService } from './deepseek-model'
 import { FeedbackService } from './feedback'
 import { CommunityChatService } from './community-chat'
+import { CommunityStickerService } from './community-stickers'
 import { AccountTerminalNotesService } from './account-terminal-notes'
 import type { AccountTerminalNoteImport } from '../shared/account-terminal-notes'
 import { TerminalNoteSync } from './terminal-note-sync'
@@ -278,6 +280,7 @@ let scheduledTasks: ScheduledTasks | null = null
 let backendAuth: BackendAuthService | null = null
 let desktopPresence: DesktopPresence | null = null
 let communityChat: CommunityChatService | null = null
+let communityStickers: CommunityStickerService | null = null
 let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
@@ -289,8 +292,15 @@ const resourceLeaseCoordinator = new ResourceLeaseCoordinator()
 let localMachineId = ''
 let settings: AppSettings = { ...DEFAULT_COMPUTER_USE_PREFERENCES, appearance: DEFAULT_APPEARANCE, theme: 'light', backendUrl: DEFAULT_BACKEND_URL, forceDefaultBackendUrl: true, softwareProxy: DEFAULT_SOFTWARE_PROXY, embedProxy: {}, sshProxy: '', updateProxy: '', userAvatarDataUrl: '', userAvatarSourceDataUrl: '', userAvatarPositionX: 50, userAvatarPositionY: 50, userAvatarScale: 1, defaultPlatformId: DEFAULT_PLATFORM_ID, defaultChatView: DEFAULT_CHAT_VIEW, loadAllSessionPagesOnStartup: false }
 const runtimes = new Map<string, SessionRuntime>()
+let pendingRestoreWrites: Set<SessionRuntime> | null = null
 const notificationActivations = new NotificationActivationRouter(notificationProtocol(app.isPackaged),
-  target => runtimes.get(target.sessionId)?.focusNotification(target) ?? false,
+  target => {
+    if ('kind' in target) {
+      openCommunityChatWindow(target.messageId)
+      return true
+    }
+    return runtimes.get(target.sessionId)?.focusNotification(target) ?? false
+  },
   () => createManagerWindow())
 const releaseNotes = new ReleaseNotesService(() => ({ backendUrl: settings.backendUrl, machineId: localMachineId }), softwareFetch)
 const deepSeekModel = new DeepSeekModelService(() => ({ backendUrl: settings.backendUrl }), softwareFetch)
@@ -1183,12 +1193,12 @@ function managedSessions(): ManagedSessionSummary[] {
 }
 
 function broadcastManagedSessions(): void {
-  if (!managerWindow || managerWindow.isDestroyed()) return
+  if (pendingRestoreWrites || !managerWindow || managerWindow.isDestroyed()) return
   managerWindow.webContents.send(IpcChannels.managerSessionsChanged, managedSessions())
 }
 
 function broadcastGroups(): void {
-  if (!managerWindow || managerWindow.isDestroyed() || !groupManager) return
+  if (pendingRestoreWrites || !managerWindow || managerWindow.isDestroyed() || !groupManager) return
   managerWindow.webContents.send(IpcChannels.groupsChanged, groupManager.listSummaries())
 }
 
@@ -1548,6 +1558,10 @@ function persistManagedSession(runtime: SessionRuntime): void {
   // reach here with an already-torn-down runtime. Persisting it would read its cleared
   // embeds and throw, so drop the write instead.
   if (runtime.isDisposed()) return
+  if (pendingRestoreWrites) {
+    pendingRestoreWrites.add(runtime)
+    return
+  }
   const state = runtime.persistentState()
   const portable = runtime.portableLocalState()
   if (portable) {
@@ -1572,8 +1586,7 @@ function newChatPlatform(): ChatPlatform {
 }
 
 /** Seed project notes before any runtime opens a different directory or reconnects. */
-function inheritWorkspaceProjectNotes(conversationStore: ConversationStore): void {
-  const savedSessions = conversationStore.listManagedSessions()
+function inheritWorkspaceProjectNotes(conversationStore: ConversationStore, savedSessions = conversationStore.listManagedSessions()): void {
   for (const project of conversationStore.listWorkspaceProjects()) {
     const targets: Array<{ scope: 'local' | 'ssh'; hostId: string; directory: string }> = [
       { scope: 'local', hostId: localMachineId, directory: project.directory }
@@ -1587,6 +1600,27 @@ function inheritWorkspaceProjectNotes(conversationStore: ConversationStore): voi
     }
     conversationStore.inheritWorkspaceProjectNote(project.id, targets)
   }
+}
+
+function restoreManagedSessions(conversationStore: ConversationStore): void {
+  const savedSessions = conversationStore.listManagedSessions()
+  inheritWorkspaceProjectNotes(conversationStore, savedSessions)
+  // Creation, attachment and eager navigation can all save the same session and
+  // publish full lists. Only serialize the final state of this synchronous batch.
+  const writes = new Set<SessionRuntime>()
+  pendingRestoreWrites = writes
+  try {
+    for (const savedSession of savedSessions) {
+      // A platform unknown to this build must not prevent the app from opening.
+      const platform = platformById(savedSession.platformId) ?? CHATGPT_PLATFORM
+      createSession('local', false, savedSession, platform)
+    }
+  } finally {
+    pendingRestoreWrites = null
+  }
+  for (const runtime of writes) persistManagedSession(runtime)
+  broadcastManagedSessions()
+  broadcastGroups()
 }
 
 function createSession(
@@ -2118,11 +2152,25 @@ function isCommunityChatEvent(event: IpcMainEvent | IpcMainInvokeEvent): boolean
   return Boolean(communityChatWindow && !communityChatWindow.isDestroyed() && event.sender === communityChatWindow.webContents && event.senderFrame === event.sender.mainFrame)
 }
 
-function openCommunityChatWindow(): void {
+let communityChatWindowLoaded = false
+let pendingCommunityChatFocusId: number | undefined
+
+function openCommunityChatWindow(focusMessageId?: number): void {
+  const validFocusId = typeof focusMessageId === 'number' && Number.isSafeInteger(focusMessageId) && focusMessageId > 0
+    ? focusMessageId
+    : undefined
   if (communityChatWindow && !communityChatWindow.isDestroyed()) {
     if (communityChatWindow.isMinimized()) communityChatWindow.restore()
     communityChatWindow.show()
     communityChatWindow.focus()
+    if (communityChatWindowLoaded) {
+      communityChatWindow.webContents.send(IpcChannels.communityChatEvent, {
+        type: 'window.activated',
+        ...(validFocusId ? { focusMessageId: validFocusId } : {})
+      })
+    } else if (validFocusId !== undefined) {
+      pendingCommunityChatFocusId = validFocusId
+    }
     return
   }
   const theme = settings.theme === 'dark' ? 'dark' : 'light'
@@ -2145,9 +2193,15 @@ function openCommunityChatWindow(): void {
   })
   configureWindowsAppDetails(window, !!portableWorkspace())
   communityChatWindow = window
+  communityChatWindowLoaded = false
+  pendingCommunityChatFocusId = undefined
   window.once('ready-to-show', () => window.show())
   window.on('closed', () => {
-    if (communityChatWindow === window) communityChatWindow = null
+    if (communityChatWindow === window) {
+      communityChatWindow = null
+      communityChatWindowLoaded = false
+      pendingCommunityChatFocusId = undefined
+    }
   })
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
@@ -2160,8 +2214,26 @@ function openCommunityChatWindow(): void {
     }
   })
   const { palette, largeText, transparency } = windowAppearance()
-  const query = { theme, palette, largeText: String(largeText), transparency: String(transparency) }
-  window.webContents.on('did-finish-load', syncAuxiliaryAppearance)
+  const query: Record<string, string> = {
+    theme,
+    palette,
+    largeText: String(largeText),
+    transparency: String(transparency),
+    ...(validFocusId ? { focusMessageId: String(validFocusId) } : {})
+  }
+  window.webContents.on('did-finish-load', () => {
+    syncAuxiliaryAppearance()
+    if (communityChatWindow !== window || window.isDestroyed()) return
+    communityChatWindowLoaded = true
+    if (pendingCommunityChatFocusId !== undefined) {
+      const nextFocusId = pendingCommunityChatFocusId
+      pendingCommunityChatFocusId = undefined
+      window.webContents.send(IpcChannels.communityChatEvent, {
+        type: 'window.activated',
+        focusMessageId: nextFocusId
+      })
+    }
+  })
   if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/chat.html?${new URLSearchParams(query)}`)
   else void window.loadFile(join(__dirname, '../renderer/chat.html'), { query })
 }
@@ -2226,7 +2298,10 @@ function openAdminWindow(): void {
       window.destroy()
     })
   })
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
   window.webContents.on('will-navigate', (event, url) => { if (url !== window.webContents.getURL()) event.preventDefault() })
   const { palette, largeText, transparency } = windowAppearance()
   const query = { theme, palette, largeText: String(largeText), transparency: String(transparency) }
@@ -4074,10 +4149,19 @@ function registerIpcHandlers(): void {
   const deniedDeepSeekModel = { ok: false as const, source: '', message: '模型配置仅供主窗口访问。' }
   ipcMain.handle(IpcChannels.deepseekModelGet, (event, force) => isManagerEvent(event) ? deepSeekModel.get(Boolean(force)) : deniedDeepSeekModel)
   const deniedFeedback = { ok: false as const, message: '反馈仅供主窗口使用。' }
+  ipcMain.on(IpcChannels.feedbackUploadCancel, (event, uploadId: unknown) => {
+    if (isManagerEvent(event) && typeof uploadId === 'string') feedback.cancelUpload(uploadId)
+  })
+  ipcMain.handle(IpcChannels.feedbackUpload, (event, file: unknown) => {
+    if (!isManagerEvent(event)) return deniedFeedback
+    return feedback.upload(file, softwareUploadWithProgress, progress => {
+      if (!event.sender.isDestroyed()) event.sender.send(IpcChannels.feedbackUploadProgress, progress)
+    })
+  })
   ipcMain.handle(IpcChannels.feedbackSubmit, (event, draft: unknown) => isManagerEvent(event) ? feedback.submit(draft) : deniedFeedback)
   ipcMain.handle(IpcChannels.feedbackList, (event, request) => isManagerEvent(event) ? feedback.list(request) : deniedFeedback)
   const deniedChat = { ok: false as const, message: '群聊接口仅供群聊窗口使用。' }
-  const emptyBadge = { unreadCount: 0, onlineUsers: 0, connectionStatus: 'disconnected' as const }
+  const emptyBadge = { unreadCount: 0, unreadMentionCount: 0, onlineUsers: 0, connectionStatus: 'disconnected' as const }
   ipcMain.handle(IpcChannels.communityChatOpen, (event) => {
     if (!isManagerEvent(event)) return
     openCommunityChatWindow()
@@ -4086,6 +4170,8 @@ function registerIpcHandlers(): void {
     isManagerEvent(event) || isCommunityChatEvent(event) ? communityChat?.getBadgeState() ?? emptyBadge : emptyBadge)
   ipcMain.handle(IpcChannels.communityChatRoom, (event) =>
     isCommunityChatEvent(event) || isManagerEvent(event) ? communityChat?.getRoomOverview() ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatMembers, (event, query) =>
+    isCommunityChatEvent(event) ? communityChat?.listMembers(query) ?? deniedChat : deniedChat)
   ipcMain.handle(IpcChannels.communityChatMessages, (event, query) =>
     isCommunityChatEvent(event) ? communityChat?.listMessages(query) ?? deniedChat : deniedChat)
   ipcMain.handle(IpcChannels.communityChatSync, (event, query) =>
@@ -4100,6 +4186,12 @@ function registerIpcHandlers(): void {
     isCommunityChatEvent(event) ? communityChat?.restoreMessage(messageId) ?? deniedChat : deniedChat)
   ipcMain.handle(IpcChannels.communityChatRead, (event, lastReadMessageId) =>
     isCommunityChatEvent(event) ? communityChat?.markRead(lastReadMessageId) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatStickerCategories, (event) =>
+    isCommunityChatEvent(event) ? communityStickers?.getCategories() ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatStickerList, (event, query) =>
+    isCommunityChatEvent(event) ? communityStickers?.listStickers(query) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatStickerRefresh, (event) =>
+    isCommunityChatEvent(event) ? communityStickers?.refresh() ?? deniedChat : deniedChat)
   const deniedAdmin = { ok: false as const, message: '管理接口仅供管理后台窗口使用。' }
   ipcMain.handle(IpcChannels.backendAuthRefresh, async (event) => {
     const signedOut = { backendUrl: '', status: 'signed-out' as const, user: null, expiresAt: null }
@@ -4691,16 +4783,7 @@ async function initializeApplication(): Promise<void> {
         managerWindow.webContents.send(IpcChannels.groupAgentAssistantState, state)
       }
     })
-    const savedSessions = conversationStore.listManagedSessions()
-    inheritWorkspaceProjectNotes(conversationStore)
-    for (const savedSession of savedSessions) {
-        // Restore each session onto the site it was created on. An id this build does not
-        // know (a row from a newer version, or a removed platform) falls back to the
-        // default rather than throwing — a bad id must not make the app unopenable.
-        const platform = platformById(savedSession.platformId) ?? CHATGPT_PLATFORM
-        createSession('local', false, savedSession, platform)
-    }
-
+    restoreManagedSessions(conversationStore)
     restoreWorkspaceSelection(savedWorkspaceSessionId, savedWorkspaceOpenSshDialog, savedWorkspaceGroupId)
     notificationActivations.markReady()
     scheduledTasks.start()
@@ -4727,6 +4810,7 @@ async function initializeApplication(): Promise<void> {
         tone: 'warning', buttons: ['知道了'], message: '便携版更新', detail: portable.launch.notice
       }).catch(() => {})
     }
+    communityStickers = new CommunityStickerService(join(app.getPath('userData'), 'cache', 'community-stickers'), softwareFetch)
     communityChat = new CommunityChatService(
       () => ({
         auth: backendAuth?.getState() ?? { backendUrl: '', status: 'signed-out', user: null, expiresAt: null },
@@ -4739,6 +4823,28 @@ async function initializeApplication(): Promise<void> {
         }
         if (event.type === 'badge.updated' && managerWindow && !managerWindow.isDestroyed()) {
           managerWindow.webContents.send(IpcChannels.communityChatEvent, event)
+        }
+        if (event.type === 'message.created') {
+          const currentUserId = backendAuth?.getState().user?.publicId
+          const chatFocused = Boolean(
+            communityChatWindow && !communityChatWindow.isDestroyed() &&
+            communityChatWindow.isVisible() && communityChatWindow.isFocused()
+          )
+          if (!chatFocused && messageMentionsUser(event.message, currentUserId)) {
+            const title = event.message.mentionAll
+              ? `${event.message.sender.nickname} @了所有人`
+              : `${event.message.sender.nickname} @了你`
+            const rawBody = event.message.content.replace(/\s+/g, ' ').trim()
+            const body = rawBody
+              ? ([...rawBody].length > 100 ? `${[...rawBody].slice(0, 100).join('')}…` : rawBody)
+              : (event.message.attachments.length > 0 ? `[${event.message.attachments.length} 个附件]` : '在 Web2Term 交流群提到了你')
+            showDesktopNotification(
+              { kind: 'community-chat', messageId: event.message.id },
+              title,
+              body,
+              () => openCommunityChatWindow(event.message.id)
+            )
+          }
         }
       },
       softwareFetch,

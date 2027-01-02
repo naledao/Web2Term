@@ -14,6 +14,10 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText
 const protocol = {}
+const mounted = {}
+new Script(ts.transpileModule(readFileSync(new URL('../src/shared/mounted-terminals.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+}).outputText).runInNewContext({ exports: mounted })
 new Script(ts.transpileModule(readFileSync(new URL('../src/shared/background-tasks.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText).runInNewContext({ exports: protocol, require(name) { assert.equal(name, './autonomous-task'); return taskContextModule } })
@@ -78,6 +82,7 @@ function fixture(t, options = {}) {
       if (id === './shell') return { ConversationShell: FakeShell, IDLE_TIMEOUT_MS: 300000, MAX_RUNTIME_MS: 1800000 }
       if (id === '../shared/file-requests') return { parseReadFilesRequest: () => assert.fail('no file request expected') }
       if (id === '../shared/background-tasks') return protocol
+      if (id === '../shared/mounted-terminals') return mounted
       if (id === './terminal-transcript-buffer') return terminalTranscriptModule
       assert.fail(`unexpected dependency: ${id}`)
     }

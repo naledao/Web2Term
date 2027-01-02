@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { BackendAuthState } from '../../../shared/types'
-import { FEEDBACK_CATEGORIES, FEEDBACK_CATEGORY_LABELS, FEEDBACK_MAX_CHARS, FEEDBACK_STATUS_LABELS } from '../../../shared/feedback'
+import { FEEDBACK_CATEGORIES, FEEDBACK_CATEGORY_LABELS, FEEDBACK_MAX_CHARS, FEEDBACK_MAX_ATTACHMENTS, FEEDBACK_STATUS_LABELS } from '../../../shared/feedback'
 import type { FeedbackCategory, FeedbackItem } from '../../../shared/feedback'
+import { useFeedbackUploads } from './useFeedbackUploads'
+import { FeedbackAttachments, feedbackFileSize } from './FeedbackAttachments'
 import AppPopover from './AppPopover'
 import WorkspaceIcon from './WorkspaceIcon'
 import BackendLoginForm from './BackendLoginForm'
@@ -26,10 +28,12 @@ export default function Feedback({ open, auth, accountError, onRetryAuth, onOpen
   onRetryAuth(): void; onOpenSettings(section: 'account' | 'proxy'): void; onOpen(): void; onClose(): void
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const alive = useRef(true)
   const historyRequest = useRef(0)
+  const currentAccount = useRef('')
   const [authError, setAuthError] = useState('')
   const [loginBusy, setLoginBusy] = useState(false)
   /** The backend rejected the saved token; stay on the login form until a new login, even if the local copy has not expired. */
@@ -51,6 +55,11 @@ export default function Feedback({ open, auth, accountError, onRetryAuth, onOpen
     setForceLogin(true)
     setAuthError(message)
   }, [])
+
+  const uploads = useFeedbackUploads(accountKey, loginExpired)
+  const addFiles = (files: FileList): void => {
+    if (signedIn && !sending && files.length) setError(uploads.add(files))
+  }
 
   const loadHistory = useCallback(async (offset = 0): Promise<void> => {
     const revision = ++historyRequest.current
@@ -80,26 +89,35 @@ export default function Feedback({ open, auth, accountError, onRetryAuth, onOpen
     if (auth?.status === 'signed-in') { setForceLogin(false); setAuthError('') }
   }, [auth?.status, auth?.backendUrl, auth?.expiresAt])
   // Another account must never see the previous account's list.
-  useEffect(() => { historyRequest.current++; setHistory(EMPTY_HISTORY); setHistoryError(''); setHistoryLoading(false) }, [accountKey])
+  useEffect(() => {
+    currentAccount.current = accountKey
+    historyRequest.current++
+    setHistory(EMPTY_HISTORY); setHistoryError(''); setHistoryLoading(false)
+    setSent(false); setError('')
+  }, [accountKey])
   useEffect(() => { if (open && signedIn && view === 'history' && !history.loaded && !historyLoading && !historyError) void loadHistory() },
     [open, signedIn, view, history.loaded, historyLoading, historyError, loadHistory])
 
   const length = [...content.trim()].length
   const tooLong = length > FEEDBACK_MAX_CHARS
-  const canSubmit = signedIn && !sending && length > 0 && !tooLong
+  const canSubmit = signedIn && uploads.ready && !sending && length > 0 && !tooLong
 
   const submit = async (): Promise<void> => {
     if (!canSubmit) return
     setSending(true); setError('')
     try {
       // No contact email is sent: the backend records the signed-in account's email.
-      const result = await window.api.submitFeedback({ category, content })
-      if (!alive.current) return
+      const attachmentIds = uploads.files.flatMap(row => row.attachmentId ? [row.attachmentId] : [])
+      const result = await window.api.submitFeedback({ category, content, attachmentIds })
+      if (!alive.current || currentAccount.current !== accountKey) return
       if (result.ok) {
-        setSent(true); setContent(''); setCategory('bug')
+        uploads.clear(); setSent(true); setContent(''); setCategory('bug')
         setHistory(previous => previous.loaded ? { ...previous, items: [result.value, ...previous.items], total: previous.total + 1 } : previous)
       } else if (result.loginRequired) loginExpired(result.message)
-      else setError(result.message)
+      else {
+        if (result.attachmentsInvalid) uploads.invalidate()
+        setError(result.message)
+      }
     } catch { if (alive.current) setError('提交反馈失败，请重试。') }
     finally { if (alive.current) setSending(false) }
   }
@@ -133,7 +151,17 @@ export default function Feedback({ open, auth, accountError, onRetryAuth, onOpen
       <button type="button" onClick={() => { setSent(false); showView('history') }}>查看我的反馈</button>
       <button type="button" className="is-primary" onClick={onClose}>完成</button>
     </div>
-  </div> : <form className="feedback__form" onSubmit={event => { event.preventDefault(); void submit() }}>
+  </div> : <form className="feedback__form"
+    onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
+    onDrop={event => {
+      if (!event.dataTransfer.types.includes('Files')) return
+      event.preventDefault(); event.stopPropagation(); addFiles(event.dataTransfer.files)
+    }}
+    onPaste={event => {
+      if (!event.clipboardData.files.length) return
+      event.preventDefault(); event.stopPropagation(); addFiles(event.clipboardData.files)
+    }}
+    onSubmit={event => { event.preventDefault(); void submit() }}>
     <fieldset className="feedback__categories" disabled={sending}>
       <legend>反馈类型</legend>
       {FEEDBACK_CATEGORIES.map(item => <label key={item} className={category === item ? 'is-selected' : ''}>
@@ -149,8 +177,29 @@ export default function Feedback({ open, auth, accountError, onRetryAuth, onOpen
         onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit() } }} />
     </label>
     <div className="feedback__meta">
+      <input hidden multiple type="file" ref={picker} disabled={sending} onChange={event => {
+        if (event.target.files) addFiles(event.target.files)
+        event.target.value = ''
+      }} />
+      <button type="button" className="feedback__attach" disabled={sending || uploads.files.length >= FEEDBACK_MAX_ATTACHMENTS}
+        onClick={() => picker.current?.click()}><WorkspaceIcon name="Paperclip" size={14} />添加附件</button>
+      <span>可拖入文件或粘贴截图</span>
       <span id="feedback-count" className={tooLong ? 'is-over' : ''}>{length} / {FEEDBACK_MAX_CHARS}</span>
     </div>
+    <p className="feedback__file-tip">选择后立即上传，最多 {FEEDBACK_MAX_ATTACHMENTS} 个，每个不超过 20 MB。持链接者可访问，请先移除敏感信息。</p>
+    {uploads.files.length ? <div className="feedback__files" aria-label="待提交的附件">
+      {uploads.files.map(({ file, uploadId, attachmentId, percent, error: fileError }) =>
+        <div className="feedback__file" key={uploadId}>
+          <span className="feedback__filename" title={file.name}>{file.name}</span>
+          <span>{feedbackFileSize(file.size)}</span>
+          {fileError ? <button type="button" onClick={() => { setError(''); uploads.retry(uploadId) }}>重试</button>
+            : attachmentId ? <span className="feedback__uploaded">已上传</span>
+            : percent === undefined ? <span>排队中</span>
+            : <><progress max={100} value={percent} aria-label={file.name} /><span>{percent}%</span></>}
+          <button type="button" disabled={sending} aria-label={`移除 ${file.name}`} onClick={() => { uploads.remove(uploadId); setError('') }}>移除</button>
+          {fileError ? <span role="alert">{fileError}</span> : null}
+        </div>)}
+    </div> : null}
     {error ? <p className="feedback__error" role="alert">{error}</p> : null}
     <div className="feedback__actions">
       <button type="button" disabled={sending} onClick={onClose}>取消</button>
@@ -169,6 +218,7 @@ export default function Feedback({ open, auth, accountError, onRetryAuth, onOpen
         <time dateTime={new Date(item.createdAt).toISOString()}>{submittedAt(item.createdAt)}</time>
       </div>
       <p className="feedback__record-content">{item.content}</p>
+      <FeedbackAttachments files={item.attachments} />
       {item.appVersion ? <small className="feedback__record-foot">v{item.appVersion.replace(/^v/, '')}</small> : null}
     </li>)}</ul> : null}
     {history.loaded && history.items.length < history.total ? <button type="button" className="feedback__more" disabled={historyLoading}

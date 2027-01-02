@@ -1787,10 +1787,7 @@ function FocusChatView(props: Props): JSX.Element {
           </article>)}
       </ConversationTranscript>,
   [state, messages, messagesReady, theme, ownerKey, viewOwnerKey, actionId, copiedId, working, sending, stopping, editingId, editHardDisabled, editBlock?.reason, showEditBlock, props.renderAttachment, props.onOpenTerminal, props.onRun, props.onSkip])
-  const usage = <>
-    {owner.platformId === 'gemini' ? <FocusGeminiUsage key={ownerKey} owner={owner} visible={visible} /> : null}
-    <FocusTokenUsage usage={tokenUsage} injection={state?.promptInjection} loading={!messagesReady || state === null} />
-  </>
+  const usage = <FocusTokenUsage usage={tokenUsage} injection={state?.promptInjection} loading={!messagesReady || state === null} />
   const modelWaitingReason: 'control' | 'blocked' | 'unfocused' | null =
     !modelSettingsKind || !ready || state?.modelSettings?.model || modelReadAttempted.current || settingPending !== null
       ? null
@@ -1830,11 +1827,14 @@ function FocusChatView(props: Props): JSX.Element {
         waiting={modelWaitingReason !== null}
         waitingReason={modelWaitingReason ?? undefined}
         onChange={(kind, value) => { void updateModelSettings(kind, value) }} onRefresh={refreshModel} /> : null}
-      <button type="button" className="workbench-usage-trigger" popoverTarget={usageId} title="查看用量与上下文估算">
+      <div className="workbench-usage-actions">
+        {owner.platformId === 'gemini' ? <FocusGeminiUsage key={ownerKey} owner={owner} visible={visible} /> : null}
+        <button type="button" className="workbench-usage-trigger" popoverTarget={usageId} title="查看上下文估算">
           用量{messagesReady && state && <span>≈{formatEstimatedTokens(tokenUsage.estimatedTokens)}</span>}
           <WorkspaceIcon name="ChevronDown" size={12} />
         </button>
-        <div className="workbench-usage" id={usageId} popover="auto">{usage}</div>
+      </div>
+      <div className="workbench-usage" id={usageId} popover="auto">{usage}</div>
     </header>
   return <FocusCitationContext.Provider value={citationContext}><FocusSmartUiContext.Provider value={smartUiContext}><section ref={citationRoot} className="focus-chat" aria-label="专注对话" data-theme={theme}>
     <FocusFilePreviewProvider key={ownerKey} owner={owner} visible={visible}>

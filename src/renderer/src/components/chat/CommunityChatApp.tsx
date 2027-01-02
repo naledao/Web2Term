@@ -1,28 +1,69 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ChangeEvent, ClipboardEvent, CSSProperties, DragEvent, JSX, KeyboardEvent, MouseEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent, ClipboardEvent, CSSProperties, DragEvent, JSX, KeyboardEvent, MouseEvent, PointerEvent } from 'react'
 import type { WindowAppearance } from '@shared/appearance'
 import {
   COMMUNITY_CHAT_MAX_ATTACHMENTS,
   COMMUNITY_CHAT_MAX_CHARS,
   COMMUNITY_CHAT_MAX_DELETE_REASON,
-  COMMUNITY_CHAT_MAX_FILE_BYTES
+  COMMUNITY_CHAT_MAX_FILE_BYTES,
+  messageMentionsUser
 } from '@shared/community-chat'
 import type {
   CommunityChatAttachment,
   CommunityChatConnectionStatus,
+  CommunityChatMember,
   CommunityChatMessage,
   CommunityChatRoom,
   CommunityChatUploadDraft
 } from '@shared/community-chat'
+import {
+  COMMUNITY_STICKER_FAVORITE_MAX,
+  COMMUNITY_STICKER_RECENT_MAX,
+  attachmentToStickerItem,
+  findPrimaryStickerAttachment,
+  isStickerOnlyMessage,
+  stickerToAttachment,
+  type CommunityStickerItem
+} from '@shared/community-stickers'
 import WorkspaceIcon from '../WorkspaceIcon'
 import BackendLoginForm from '../BackendLoginForm'
 import { useBackendAccount } from '../account/useBackendAccount'
 import EmojiPicker from './EmojiPicker'
+import MentionPicker from './MentionPicker'
+import type { MentionPickerOption } from './MentionPicker'
+import {
+  COMPOSER_AUTO_MAX_HEIGHT,
+  COMPOSER_MIN_HEIGHT,
+  clampManualComposerHeight,
+  computeComposerMaxHeight,
+  resolveComposerHeight,
+  shouldResetManualComposerHeight
+} from './composerResize'
+import {
+  MENTION_ALL_TOKEN,
+  buildDraftMentionToken,
+  extractDraftMentions,
+  findActiveMentionTrigger,
+  insertMentionIntoDraft,
+  matchesMentionAllQuery,
+  mergeMentionCandidates,
+  segmentMessageContent
+} from './mention'
+import type { ActiveMentionTrigger, DraftMentionEntry } from './mention'
 import { applyModeration } from './messageModeration'
+import {
+  favoriteStickersStorageKey,
+  isStickerFavorited,
+  pushRecentSticker,
+  readStoredStickers,
+  recentStickersStorageKey,
+  toggleFavoriteSticker,
+  writeStoredStickers
+} from './stickers'
+import { formatShortUserId } from './userId'
 import './CommunityChatApp.css'
 
 const PAGE_LIMIT = 50
-const URL_PATTERN = /(https?:\/\/[^\s<>"'`]+)/gi
 
 interface StagedFile {
   id: string
@@ -73,19 +114,6 @@ function mergeMessages(prev: CommunityChatMessage[], incoming: CommunityChatMess
   for (const item of prev) map.set(item.id, item)
   for (const item of incoming) map.set(item.id, item)
   return [...map.values()].sort((a, b) => a.id - b.id)
-}
-
-function renderLinkifiedText(content: string): JSX.Element {
-  const parts = content.split(URL_PATTERN)
-  return (
-    <p className="cchat__text">
-      {parts.map((part, index) =>
-        /^https?:\/\//i.test(part)
-          ? <a key={index} href={part} target="_blank" rel="noreferrer">{part}</a>
-          : <span key={index}>{part}</span>
-      )}
-    </p>
-  )
 }
 
 function Avatar({
@@ -149,12 +177,23 @@ export default function CommunityChatApp({
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [error, setError] = useState('')
   const [unreadBelow, setUnreadBelow] = useState(0)
+  const [unreadMentionIds, setUnreadMentionIds] = useState<number[]>([])
 
   const [draft, setDraft] = useState('')
+  const [trackedMentions, setTrackedMentions] = useState<DraftMentionEntry[]>([])
+  const [mentionTrigger, setMentionTrigger] = useState<ActiveMentionTrigger | null>(null)
+  const [mentionMembers, setMentionMembers] = useState<CommunityChatMember[]>([])
+  const [mentionLoading, setMentionLoading] = useState(false)
+  const [mentionActiveIndex, setMentionActiveIndex] = useState(0)
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([])
   const [reply, setReply] = useState<{ id: number; nickname: string } | null>(null)
   const replyTarget = reply && messages.find(item => item.id === reply.id)
   const [sending, setSending] = useState(false)
+  const [manualComposerHeight, setManualComposerHeight] = useState<number | null>(null)
+  const [composerResizing, setComposerResizing] = useState(false)
+  const [composerHeightDisplay, setComposerHeightDisplay] = useState(COMPOSER_MIN_HEIGHT)
+  const [composerMaxHeight, setComposerMaxHeight] = useState(COMPOSER_AUTO_MAX_HEIGHT)
+  const composerInputId = useId()
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const menuMessage = contextMenu && messages.find(item => item.id === contextMenu.messageId)
@@ -172,26 +211,47 @@ export default function CommunityChatApp({
   const [profileNotice, setProfileNotice] = useState('')
   const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null)
   const [jumpingMessageId, setJumpingMessageId] = useState<number | null>(null)
+  const [copiedIdKey, setCopiedIdKey] = useState<string | null>(null)
+  const [favoriteStickers, setFavoriteStickers] = useState<CommunityStickerItem[]>([])
+  const [recentStickers, setRecentStickers] = useState<CommunityStickerItem[]>([])
 
   const chatRef = useRef<HTMLDivElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const listContentRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const avatarInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const manualComposerHeightRef = useRef<number | null>(null)
+  const composerDragRef = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(null)
   const pendingScrollAdjustRef = useRef<{ prevHeight: number; prevTop: number } | null>(null)
   const shouldScrollToBottomRef = useRef(false)
+  const stickToBottomRef = useRef(true)
+  const expectedScrollTopRef = useRef<number | null>(null)
+  const smoothScrollTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const copiedIdTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastSyncAtRef = useRef(0)
   const messagesRef = useRef<CommunityChatMessage[]>([])
   const hasMoreRef = useRef(false)
   const nextBeforeIdRef = useRef<number | null>(null)
   const stagedFilesRef = useRef<StagedFile[]>([])
   const uploadEpochRef = useRef(0)
+  const mentionFetchSeqRef = useRef(0)
+  const handleJumpToMessageRef = useRef<(targetId: number) => Promise<void>>(async () => {})
+  const initialFocusMessageIdRef = useRef<number | null>((() => {
+    const raw = new URLSearchParams(window.location.search).get('focusMessageId')
+    if (!raw || !/^[1-9]\d{0,15}$/.test(raw)) return null
+    const id = Number(raw)
+    return Number.isSafeInteger(id) && id > 0 ? id : null
+  })())
 
   messagesRef.current = messages
   hasMoreRef.current = hasMore
   nextBeforeIdRef.current = nextBeforeId
   stagedFilesRef.current = stagedFiles
+  manualComposerHeightRef.current = manualComposerHeight
 
   const signedIn = auth?.status === 'signed-in' && !forceLogin
   const currentUser = signedIn ? auth.user : null
@@ -204,17 +264,70 @@ export default function CommunityChatApp({
     return el.scrollHeight - el.scrollTop - el.clientHeight < 96
   }, [])
 
+  const clearSmoothScroll = useCallback((): void => {
+    if (smoothScrollTimerRef.current !== undefined) {
+      clearTimeout(smoothScrollTimerRef.current)
+      smoothScrollTimerRef.current = undefined
+    }
+  }, [])
+
+  const pinToBottom = useCallback((): void => {
+    const el = listRef.current
+    if (!el) return
+    clearSmoothScroll()
+    el.scrollTop = el.scrollHeight
+    expectedScrollTopRef.current = el.scrollTop
+    setUnreadBelow(0)
+  }, [clearSmoothScroll])
+
   const scrollToBottom = useCallback((smooth = false): void => {
     const el = listRef.current
     if (!el) return
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
-    setUnreadBelow(0)
-  }, [])
+    stickToBottomRef.current = true
+    if (smooth) {
+      clearSmoothScroll()
+      expectedScrollTopRef.current = null
+      smoothScrollTimerRef.current = setTimeout(() => {
+        smoothScrollTimerRef.current = undefined
+        if (stickToBottomRef.current) {
+          pinToBottom()
+          pruneVisibleUnreadMentions()
+        }
+      }, 800)
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+      setUnreadBelow(0)
+      return
+    }
+    pinToBottom()
+  }, [clearSmoothScroll, pinToBottom])
 
   const markLatestRead = useCallback((list: CommunityChatMessage[]): void => {
     const latest = list[list.length - 1]
     if (!latest) return
     void window.api.markCommunityChatRead(latest.id)
+  }, [])
+
+  const pruneVisibleUnreadMentions = useCallback((): void => {
+    const container = listRef.current
+    if (!container) return
+    const viewRect = container.getBoundingClientRect()
+    if (viewRect.height <= 0) return
+    setUnreadMentionIds(prev => {
+      if (prev.length === 0) return prev
+      let changed = false
+      const next = prev.filter(id => {
+        const el = container.querySelector<HTMLElement>(`[data-message-id="${id}"]`)
+        if (!el) return true
+        const rect = el.getBoundingClientRect()
+        const visible = rect.bottom > viewRect.top + 8 && rect.top < viewRect.bottom - 8
+        if (visible) {
+          changed = true
+          return false
+        }
+        return true
+      })
+      return changed ? next : prev
+    })
   }, [])
 
   const handleAuthFailure = useCallback((message: string): void => {
@@ -251,14 +364,35 @@ export default function CommunityChatApp({
       setHasMore(pageRes.value.hasMore)
       setNextBeforeId(pageRes.value.nextBeforeId)
       setUnreadBelow(0)
-      shouldScrollToBottomRef.current = true
-      markLatestRead(pageRes.value.items)
+      const pendingFocus = initialFocusMessageIdRef.current
+      if (pendingFocus !== null) {
+        initialFocusMessageIdRef.current = null
+        setUnreadMentionIds(overviewRes.value.unreadMentionMessageIds.filter(id => id !== pendingFocus))
+        stickToBottomRef.current = false
+        shouldScrollToBottomRef.current = false
+        markLatestRead(pageRes.value.items)
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            void handleJumpToMessageRef.current(pendingFocus)
+          })
+        })
+      } else {
+        setUnreadMentionIds(overviewRes.value.unreadMentionMessageIds)
+        stickToBottomRef.current = true
+        shouldScrollToBottomRef.current = true
+        markLatestRead(pageRes.value.items)
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            pruneVisibleUnreadMentions()
+          })
+        })
+      }
     } catch {
       setError('加载群聊失败，请重试。')
     } finally {
       setInitialLoading(false)
     }
-  }, [signedIn, handleAuthFailure, markLatestRead])
+  }, [signedIn, handleAuthFailure, markLatestRead, pruneVisibleUnreadMentions])
 
   const loadOlder = useCallback(async (): Promise<void> => {
     if (!signedIn || loadingOlder || !hasMore || !nextBeforeId) return
@@ -308,17 +442,28 @@ export default function CommunityChatApp({
       void loadInitial()
       return
     }
-    const nearBottom = isNearBottom()
+    const stick = stickToBottomRef.current || isNearBottom()
     setMessages(prev => applyModeration(mergeMessages(prev, res.value.items), res.value))
+    if (res.value.deletedIds.length > 0) {
+      const deletedSet = new Set(res.value.deletedIds)
+      setUnreadMentionIds(prev => prev.filter(id => !deletedSet.has(id)))
+    }
     if (res.value.items.length > 0) {
-      if (nearBottom) {
+      if (stick) {
+        stickToBottomRef.current = true
         shouldScrollToBottomRef.current = true
         markLatestRead(res.value.items)
       } else {
         setUnreadBelow(n => n + res.value.items.length)
+        const mentioned = res.value.items
+          .filter(item => messageMentionsUser(item, currentUser?.publicId))
+          .map(item => item.id)
+        if (mentioned.length > 0) {
+          setUnreadMentionIds(prev => [...new Set([...prev, ...mentioned])].sort((a, b) => a - b))
+        }
       }
     }
-  }, [signedIn, loadInitial, handleAuthFailure, isNearBottom, markLatestRead])
+  }, [signedIn, currentUser?.publicId, loadInitial, handleAuthFailure, isNearBottom, markLatestRead])
 
   // Clear local forceLogin once auth state becomes signed-in again.
   useEffect(() => {
@@ -327,6 +472,8 @@ export default function CommunityChatApp({
 
   // Reload whenever signed-in account changes.
   useEffect(() => {
+    setFavoriteStickers(accountKey ? readStoredStickers(favoriteStickersStorageKey(accountKey), COMMUNITY_STICKER_FAVORITE_MAX) : [])
+    setRecentStickers(accountKey ? readStoredStickers(recentStickersStorageKey(accountKey), COMMUNITY_STICKER_RECENT_MAX) : [])
     uploadEpochRef.current += 1
     for (const item of stagedFilesRef.current) {
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
@@ -335,6 +482,10 @@ export default function CommunityChatApp({
     setReply(null)
     setContextMenu(null)
     setPendingAction(null)
+    setUnreadMentionIds([])
+    setTrackedMentions([])
+    setMentionTrigger(null)
+    setMentionMembers([])
     if (!signedIn) {
       setMessages([])
       setRoom(null)
@@ -360,21 +511,29 @@ export default function CommunityChatApp({
           setOnlineUsers(event.onlineUsers)
           break
         case 'message.created': {
-          const nearBottom = isNearBottom()
+          const stick = stickToBottomRef.current || isNearBottom()
           const fromSelf = event.message.sender.publicId === currentUser?.publicId
+          const mentionsMe = messageMentionsUser(event.message, currentUser?.publicId)
           setMessages(prev => mergeMessages(prev, [event.message]))
-          if (nearBottom || fromSelf) {
+          if (stick || fromSelf) {
+            stickToBottomRef.current = true
             shouldScrollToBottomRef.current = true
             if (document.hasFocus()) {
               void window.api.markCommunityChatRead(event.message.id)
+            } else if (mentionsMe) {
+              setUnreadMentionIds(prev => (prev.includes(event.message.id) ? prev : [...prev, event.message.id]))
             }
           } else {
             setUnreadBelow(n => n + 1)
+            if (mentionsMe) {
+              setUnreadMentionIds(prev => (prev.includes(event.message.id) ? prev : [...prev, event.message.id]))
+            }
           }
           break
         }
         case 'message.deleted':
           setMessages(prev => applyModeration(prev, { deletedIds: [event.messageId], deletedAt: event.deletedAt }))
+          setUnreadMentionIds(prev => prev.filter(id => id !== event.messageId))
           break
         case 'message.restored':
           setMessages(prev => applyModeration(prev, { restored: [event.message] }))
@@ -418,19 +577,55 @@ export default function CommunityChatApp({
           setOnlineUsers(event.badge.onlineUsers)
           setConnectionStatus(event.badge.connectionStatus)
           break
+        case 'window.activated':
+          if (event.focusMessageId) {
+            setUnreadMentionIds(prev => prev.filter(id => id !== event.focusMessageId))
+            if (messagesRef.current.length === 0) {
+              initialFocusMessageIdRef.current = event.focusMessageId
+            } else {
+              markLatestRead(messagesRef.current)
+              void handleJumpToMessageRef.current(event.focusMessageId)
+            }
+          } else {
+            stickToBottomRef.current = true
+            pinToBottom()
+            markLatestRead(messagesRef.current)
+            requestAnimationFrame(() => pruneVisibleUnreadMentions())
+          }
+          break
       }
     })
-  }, [signedIn, currentUser?.publicId, handleAuthFailure, isNearBottom, syncAfterReconnect])
+  }, [signedIn, currentUser?.publicId, handleAuthFailure, isNearBottom, markLatestRead, pinToBottom, pruneVisibleUnreadMentions, syncAfterReconnect])
 
   // Mark messages read when focusing the chat window.
   useEffect(() => {
     if (!signedIn) return
     const onFocus = (): void => {
-      if (isNearBottom()) markLatestRead(messagesRef.current)
+      if (stickToBottomRef.current) {
+        pinToBottom()
+        markLatestRead(messagesRef.current)
+      } else if (isNearBottom()) {
+        markLatestRead(messagesRef.current)
+      }
     }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [signedIn, isNearBottom, markLatestRead])
+  }, [signedIn, isNearBottom, markLatestRead, pinToBottom])
+
+  // Keep pinned to bottom when async images, fonts, or window geometry change list height.
+  useEffect(() => {
+    if (!signedIn) return
+    const viewport = listRef.current
+    const content = listContentRef.current
+    if (!viewport || !content) return
+    const observer = new ResizeObserver(() => {
+      if (pendingScrollAdjustRef.current || smoothScrollTimerRef.current !== undefined) return
+      if (stickToBottomRef.current) pinToBottom()
+    })
+    observer.observe(viewport)
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [signedIn, pinToBottom])
 
   // Keep scroll anchored when prepending older messages or stick to bottom for new ones.
   useLayoutEffect(() => {
@@ -440,13 +635,14 @@ export default function CommunityChatApp({
       const { prevHeight, prevTop } = pendingScrollAdjustRef.current
       pendingScrollAdjustRef.current = null
       el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+      expectedScrollTopRef.current = el.scrollTop
       return
     }
     if (shouldScrollToBottomRef.current) {
       shouldScrollToBottomRef.current = false
-      el.scrollTop = el.scrollHeight
+      pinToBottom()
     }
-  }, [messages])
+  }, [messages, pinToBottom])
 
   // Close context menu or preview on Escape / outside click.
   useEffect(() => {
@@ -466,21 +662,26 @@ export default function CommunityChatApp({
     }
   }, [contextMenu, previewImage])
 
-  // Clean up object URLs and highlight timer on unmount.
+  // Clean up object URLs and timers on unmount.
   useEffect(() => {
     return () => {
       clearTimeout(highlightTimerRef.current)
+      clearTimeout(copiedIdTimerRef.current)
+      clearSmoothScroll()
       for (const item of stagedFilesRef.current) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
       }
     }
-  }, [])
+  }, [clearSmoothScroll])
 
   const scrollAndHighlightMessage = useCallback((messageId: number): boolean => {
     const container = listRef.current
     if (!container) return false
     const target = container.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
     if (!target) return false
+    clearSmoothScroll()
+    stickToBottomRef.current = false
+    expectedScrollTopRef.current = null
     target.scrollIntoView({ behavior: 'smooth', block: 'center' })
     clearTimeout(highlightTimerRef.current)
     setHighlightedMessageId(null)
@@ -547,15 +748,33 @@ export default function CommunityChatApp({
       setJumpingMessageId(null)
     }
   }, [jumpingMessageId, scrollAndHighlightMessage, handleAuthFailure])
+  handleJumpToMessageRef.current = handleJumpToMessage
 
   const handleListScroll = (): void => {
     const el = listRef.current
     if (!el) return
     if (contextMenu) setContextMenu(null)
+    if (expectedScrollTopRef.current !== null && Math.abs(el.scrollTop - expectedScrollTopRef.current) < 2) {
+      return
+    }
+    expectedScrollTopRef.current = null
+    const near = isNearBottom()
+    if (smoothScrollTimerRef.current !== undefined) {
+      if (near) {
+        clearSmoothScroll()
+        stickToBottomRef.current = true
+        setUnreadBelow(0)
+        markLatestRead(messagesRef.current)
+        pruneVisibleUnreadMentions()
+      }
+      return
+    }
+    stickToBottomRef.current = near
+    pruneVisibleUnreadMentions()
     if (el.scrollTop < 100 && hasMore && !loadingOlder) {
       void loadOlder()
     }
-    if (isNearBottom()) {
+    if (near) {
       setUnreadBelow(0)
       markLatestRead(messagesRef.current)
     }
@@ -722,10 +941,13 @@ export default function CommunityChatApp({
     setSending(true)
     setError('')
     try {
+      const { mentionPublicIds, mentionAll } = extractDraftMentions(draft, trackedMentions, isAdmin)
       const sendRes = await window.api.sendCommunityChatMessage({
         content: draft,
         attachments: uploadedAttachments,
-        replyToId: reply?.id ?? null
+        replyToId: reply?.id ?? null,
+        ...(mentionPublicIds.length > 0 ? { mentionPublicIds } : {}),
+        ...(mentionAll ? { mentionAll: true } : {})
       })
       if (!sendRes.ok) {
         if (sendRes.loginRequired) handleAuthFailure(sendRes.message)
@@ -733,6 +955,8 @@ export default function CommunityChatApp({
         return
       }
       setDraft('')
+      setTrackedMentions([])
+      setMentionTrigger(null)
       setReply(null)
       for (const item of stagedFiles) {
         if (item.previewUrl) {
@@ -742,6 +966,7 @@ export default function CommunityChatApp({
       }
       setStagedFiles([])
       setMessages(prev => mergeMessages(prev, [sendRes.value]))
+      stickToBottomRef.current = true
       shouldScrollToBottomRef.current = true
       textareaRef.current?.focus()
     } catch {
@@ -762,17 +987,310 @@ export default function CommunityChatApp({
     setDraft(input.value)
   }
 
+  const recordRecentSticker = useCallback((sticker: CommunityStickerItem): void => {
+    setRecentStickers(prev => {
+      const next = pushRecentSticker(prev, sticker)
+      if (accountKey) writeStoredStickers(recentStickersStorageKey(accountKey), next)
+      return next
+    })
+  }, [accountKey])
+
+  const handleToggleFavoriteSticker = useCallback((sticker: CommunityStickerItem): void => {
+    setFavoriteStickers(prev => {
+      const { next } = toggleFavoriteSticker(prev, sticker)
+      if (accountKey) writeStoredStickers(favoriteStickersStorageKey(accountKey), next)
+      return next
+    })
+  }, [accountKey])
+
+  const handleSendSticker = useCallback(async (sticker: CommunityStickerItem): Promise<void> => {
+    if (!signedIn || sending) return
+    setSending(true)
+    setError('')
+    try {
+      const sendRes = await window.api.sendCommunityChatMessage({
+        content: '',
+        attachments: [stickerToAttachment(sticker)],
+        replyToId: reply?.id ?? null
+      })
+      if (!sendRes.ok) {
+        if (sendRes.loginRequired) handleAuthFailure(sendRes.message)
+        else setError(sendRes.message)
+        return
+      }
+      setReply(null)
+      recordRecentSticker(sticker)
+      setMessages(prev => mergeMessages(prev, [sendRes.value]))
+      stickToBottomRef.current = true
+      shouldScrollToBottomRef.current = true
+    } catch {
+      setError('发送表情包失败，请重试。')
+    } finally {
+      setSending(false)
+    }
+  }, [signedIn, sending, reply?.id, handleAuthFailure, recordRecentSticker])
+
+  const mentionOptions = useMemo<MentionPickerOption[]>(() => {
+    if (!mentionTrigger) return []
+    const items: MentionPickerOption[] = []
+    if (isAdmin && matchesMentionAllQuery(mentionTrigger.query)) {
+      items.push({ kind: 'all' })
+    }
+    const candidates = mergeMentionCandidates(
+      mentionMembers,
+      messages,
+      mentionTrigger.query,
+      currentUser?.publicId,
+      20
+    )
+    for (const member of candidates) {
+      items.push({ kind: 'member', member })
+    }
+    return items
+  }, [mentionTrigger, isAdmin, mentionMembers, messages, currentUser?.publicId])
+
+  useEffect(() => {
+    if (!signedIn || !mentionTrigger) return
+    const query = mentionTrigger.query
+    const seq = ++mentionFetchSeqRef.current
+    setMentionLoading(true)
+    const delay = query ? 140 : 0
+    const timer = setTimeout(() => {
+      void window.api.listCommunityChatMembers({ query, limit: 20 }).then(res => {
+        if (mentionFetchSeqRef.current !== seq) return
+        setMentionLoading(false)
+        if (res.ok) setMentionMembers(res.value.items)
+      }).catch(() => {
+        if (mentionFetchSeqRef.current === seq) setMentionLoading(false)
+      })
+    }, delay)
+    return () => clearTimeout(timer)
+  }, [signedIn, mentionTrigger?.query, Boolean(mentionTrigger)])
+
+  useEffect(() => {
+    setMentionActiveIndex(prev => {
+      if (mentionOptions.length === 0) return 0
+      return Math.min(prev, mentionOptions.length - 1)
+    })
+  }, [mentionOptions.length])
+
+  const updateMentionTriggerFromInput = useCallback((value: string, caret: number | null): void => {
+    if (caret === null) {
+      setMentionTrigger(null)
+      return
+    }
+    const next = findActiveMentionTrigger(value, caret)
+    setMentionTrigger(prev => {
+      if (!next) return prev ? null : prev
+      if (prev && prev.start === next.start && prev.end === next.end && prev.query === next.query) return prev
+      return next
+    })
+    if (next) setMentionActiveIndex(0)
+  }, [])
+
+  const applyMentionInsertion = useCallback((
+    publicId: string | null,
+    nickname: string,
+    replaceRange?: { start: number; end: number }
+  ): void => {
+    const input = textareaRef.current
+    const currentDraft = input ? input.value : draft
+    const start = replaceRange ? replaceRange.start : (input?.selectionStart ?? currentDraft.length)
+    const end = replaceRange ? replaceRange.end : (input?.selectionEnd ?? currentDraft.length)
+    const token = publicId === null
+      ? MENTION_ALL_TOKEN
+      : buildDraftMentionToken(publicId, nickname, trackedMentions)
+    const { nextDraft, nextCaret } = insertMentionIntoDraft(currentDraft, start, end, token)
+    setDraft(nextDraft)
+    if (publicId !== null) {
+      setTrackedMentions(prev => {
+        if (prev.some(item => item.publicId === publicId && item.token === token)) return prev
+        return [...prev, { publicId, token }]
+      })
+    }
+    setMentionTrigger(null)
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(nextCaret, nextCaret)
+    })
+  }, [draft, trackedMentions])
+
+  const selectMentionOption = useCallback((option: MentionPickerOption): void => {
+    const range = mentionTrigger ? { start: mentionTrigger.start, end: mentionTrigger.end } : undefined
+    if (option.kind === 'all') {
+      applyMentionInsertion(null, '所有人', range)
+    } else {
+      applyMentionInsertion(option.member.publicId, option.member.nickname, range)
+    }
+  }, [mentionTrigger, applyMentionInsertion])
+
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (mentionTrigger && !event.nativeEvent.isComposing) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMentionTrigger(null)
+        return
+      }
+      if (mentionOptions.length > 0) {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          setMentionActiveIndex(prev => (prev + 1) % mentionOptions.length)
+          return
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          setMentionActiveIndex(prev => (prev - 1 + mentionOptions.length) % mentionOptions.length)
+          return
+        }
+        if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+          event.preventDefault()
+          const chosen = mentionOptions[mentionActiveIndex] ?? mentionOptions[0]
+          if (chosen) selectMentionOption(chosen)
+          return
+        }
+      } else if (mentionLoading && ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab')) {
+        event.preventDefault()
+        return
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       void handleSend()
     }
   }
 
+  const getMaxComposerHeight = useCallback((): number => {
+    const chatEl = chatRef.current
+    if (!chatEl) return COMPOSER_AUTO_MAX_HEIGHT
+    const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 0
+    const composerEl = composerRef.current
+    const textareaEl = textareaRef.current
+    const composerChromeHeight =
+      composerEl && textareaEl
+        ? Math.max(0, composerEl.getBoundingClientRect().height - textareaEl.getBoundingClientRect().height)
+        : 0
+    return computeComposerMaxHeight({
+      chatHeight: chatEl.clientHeight,
+      headerHeight,
+      composerChromeHeight
+    })
+  }, [])
+
+  const measureTextareaContentHeight = (el: HTMLTextAreaElement): number => {
+    const prevHeight = el.style.height
+    const prevOverflowY = el.style.overflowY
+    const prevScrollTop = el.scrollTop
+    el.style.overflowY = 'hidden'
+    el.style.height = '0px'
+    const borderHeight = Math.max(0, el.offsetHeight - el.clientHeight)
+    const contentHeight = Math.ceil(el.scrollHeight + borderHeight)
+    el.style.height = prevHeight
+    el.style.overflowY = prevOverflowY
+    el.scrollTop = prevScrollTop
+    return contentHeight
+  }
+
+  const syncTextareaHeight = useCallback((): void => {
+    const el = textareaRef.current
+    if (!el) return
+    const maxHeight = getMaxComposerHeight()
+    const prevScrollTop = el.scrollTop
+    el.style.overflowY = 'hidden'
+    el.style.height = '0px'
+    const borderHeight = Math.max(0, el.offsetHeight - el.clientHeight)
+    const contentHeight = Math.ceil(el.scrollHeight + borderHeight)
+    const resolved = resolveComposerHeight({
+      contentHeight,
+      manualHeight: manualComposerHeightRef.current,
+      maxHeight
+    })
+    el.style.height = `${resolved.height}px`
+    el.style.overflowY = resolved.scrollable ? 'auto' : 'hidden'
+    if (resolved.scrollable) el.scrollTop = prevScrollTop
+    setComposerMaxHeight(prev => (prev === maxHeight ? prev : maxHeight))
+    setComposerHeightDisplay(prev => (prev === resolved.height ? prev : resolved.height))
+  }, [getMaxComposerHeight])
+
+  useLayoutEffect(() => {
+    if (!signedIn) return
+    syncTextareaHeight()
+  }, [signedIn, draft, manualComposerHeight, appearance.largeText, Boolean(reply), stagedFiles.length, syncTextareaHeight])
+
+  useEffect(() => {
+    if (!signedIn) return
+    const chatEl = chatRef.current
+    if (!chatEl) return
+    const observer = new ResizeObserver(() => {
+      syncTextareaHeight()
+    })
+    observer.observe(chatEl)
+    return () => observer.disconnect()
+  }, [signedIn, syncTextareaHeight])
+
+  const startComposerResize = (event: PointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const startHeight = textareaRef.current?.getBoundingClientRect().height ?? composerHeightDisplay
+    composerDragRef.current = { pointerId: event.pointerId, startY: event.clientY, startHeight }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setComposerResizing(true)
+  }
+
+  const moveComposerResize = (event: PointerEvent<HTMLDivElement>): void => {
+    const drag = composerDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const next = clampManualComposerHeight(drag.startHeight + (drag.startY - event.clientY), getMaxComposerHeight())
+    manualComposerHeightRef.current = next
+    setManualComposerHeight(next)
+  }
+
+  const finishComposerResize = (event: PointerEvent<HTMLDivElement>): void => {
+    if (composerDragRef.current?.pointerId !== event.pointerId) return
+    composerDragRef.current = null
+    setComposerResizing(false)
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    const textarea = textareaRef.current
+    if (textarea && shouldResetManualComposerHeight(manualComposerHeightRef.current, measureTextareaContentHeight(textarea))) {
+      manualComposerHeightRef.current = null
+      setManualComposerHeight(null)
+    }
+  }
+
+  const resetComposerHeight = (): void => {
+    manualComposerHeightRef.current = null
+    setManualComposerHeight(null)
+  }
+
+  const resizeComposerWithKeyboard = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const maxHeight = getMaxComposerHeight()
+    const step = event.shiftKey ? 48 : 20
+    const current = textareaRef.current?.getBoundingClientRect().height ?? composerHeightDisplay
+    let next: number | null
+    if (event.key === 'ArrowUp') next = clampManualComposerHeight(current + step, maxHeight)
+    else if (event.key === 'ArrowDown') next = clampManualComposerHeight(current - step, maxHeight)
+    else if (event.key === 'Home') next = COMPOSER_MIN_HEIGHT
+    else if (event.key === 'End') next = maxHeight
+    else if (event.key === 'Enter' || event.key === 'Backspace' || event.key === '0') next = null
+    else return
+    event.preventDefault()
+    event.stopPropagation()
+    const textarea = textareaRef.current
+    if (next !== null && textarea && shouldResetManualComposerHeight(next, measureTextareaContentHeight(textarea))) {
+      next = null
+    }
+    manualComposerHeightRef.current = next
+    setManualComposerHeight(next)
+  }
+
   const handleMessageContextMenu = (event: MouseEvent<HTMLElement>, message: CommunityChatMessage): void => {
     event.preventDefault()
-    const menuWidth = 168
-    const menuHeight = isAdmin ? 136 : 88
+    const hasSticker = Boolean(findPrimaryStickerAttachment(message))
+    const menuWidth = 176
+    const menuHeight = (isAdmin ? 172 : 124) + (hasSticker ? 72 : 0)
     const x = Math.min(event.clientX, window.innerWidth - menuWidth - 8)
     const y = Math.min(event.clientY, window.innerHeight - menuHeight - 8)
     setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), messageId: message.id })
@@ -822,6 +1340,20 @@ export default function CommunityChatApp({
     setProfileNotice('')
     setProfileOpen(true)
   }
+
+  const copyUserId = useCallback(async (publicId: string, key: string): Promise<void> => {
+    if (!publicId) return
+    try {
+      await navigator.clipboard.writeText(publicId)
+      setCopiedIdKey(key)
+      clearTimeout(copiedIdTimerRef.current)
+      copiedIdTimerRef.current = setTimeout(() => {
+        setCopiedIdKey(curr => (curr === key ? null : curr))
+      }, 1500)
+    } catch {
+      setError('复制用户 ID 失败，请重试。')
+    }
+  }, [])
 
   const handleSaveProfileNickname = async (): Promise<void> => {
     if (!currentUser || profileBusy) return
@@ -903,13 +1435,13 @@ export default function CommunityChatApp({
   return (
     <div
       ref={chatRef}
-      className="cchat"
+      className={composerResizing ? 'cchat cchat--resizing-composer' : 'cchat'}
       data-theme={theme}
       data-palette={appearance.palette}
       data-large-text={appearance.largeText || undefined}
       style={{ '--workbench-transparency': `${appearance.transparency}%` } as CSSProperties}
     >
-      <header className="cchat__header">
+      <header ref={headerRef} className="cchat__header">
         <div className="cchat__title-group">
           <span className="cchat__title-icon" aria-hidden="true">
             <WorkspaceIcon name="Users" size={18} />
@@ -994,7 +1526,15 @@ export default function CommunityChatApp({
               </div>
             ) : null}
 
-            <div className="cchat__list" ref={listRef} onScroll={handleListScroll}>
+            <div
+              className="cchat__list"
+              ref={listRef}
+              onScroll={handleListScroll}
+              onWheel={clearSmoothScroll}
+              onPointerDown={clearSmoothScroll}
+              onTouchStart={clearSmoothScroll}
+            >
+              <div className="cchat__list-content" ref={listContentRef}>
               {hasMore ? (
                 <div className="cchat__history-bar">
                   <button
@@ -1020,11 +1560,19 @@ export default function CommunityChatApp({
                 messages.map(msg => {
                   const isSelf = msg.sender.publicId === currentUser?.publicId
                   const senderIsAdmin = msg.sender.role === 'ADMIN'
+                  const mentionsMe = messageMentionsUser(msg, currentUser?.publicId)
+                  const shortUserId = formatShortUserId(msg.sender.publicId)
+                  const copyKey = `msg-${msg.id}`
+                  const idCopied = copiedIdKey === copyKey
+                  const segments = msg.content
+                    ? segmentMessageContent(msg.content, msg.mentions, msg.mentionAll, currentUser?.publicId, msg.sender.publicId)
+                    : []
+                  const stickerOnly = isStickerOnlyMessage(msg)
                   return (
                     <div
                       key={msg.id}
                       data-message-id={msg.id}
-                      className={`cchat__row${isSelf ? ' cchat__row--self' : ''}${highlightedMessageId === msg.id ? ' cchat__row--highlight' : ''}`}
+                      className={`cchat__row${isSelf ? ' cchat__row--self' : ''}${mentionsMe ? ' cchat__row--mention-me' : ''}${highlightedMessageId === msg.id ? ' cchat__row--highlight' : ''}`}
                     >
                       <Avatar
                         nickname={msg.sender.nickname}
@@ -1034,11 +1582,22 @@ export default function CommunityChatApp({
                       <div className="cchat__msg-col">
                         <div className="cchat__meta">
                           <span className="cchat__sender" title={msg.sender.nickname}>{msg.sender.nickname}</span>
+                          {shortUserId ? (
+                            <button
+                              type="button"
+                              className={`cchat__sender-id${idCopied ? ' cchat__sender-id--copied' : ''}`}
+                              title={idCopied ? '已复制完整用户 ID' : `用户 ID：${msg.sender.publicId}（点击复制）`}
+                              aria-label={`复制用户 ID ${msg.sender.publicId}`}
+                              onClick={() => void copyUserId(msg.sender.publicId, copyKey)}
+                            >
+                              {idCopied ? '已复制' : shortUserId}
+                            </button>
+                          ) : null}
                           {senderIsAdmin ? <span className="cchat__admin-badge">管理员</span> : null}
                           <time dateTime={new Date(msg.createdAt).toISOString()}>{formatTime(msg.createdAt)}</time>
                         </div>
                         <div
-                          className={`cchat__bubble${msg.deleted ? ' cchat__bubble--deleted' : ''}`}
+                          className={`cchat__bubble${msg.deleted ? ' cchat__bubble--deleted' : ''}${stickerOnly ? (msg.replyTo ? ' cchat__bubble--sticker-reply' : ' cchat__bubble--sticker') : ''}`}
                           title={msg.deleted ? (isAdmin ? '右键回复或恢复消息' : '右键回复消息') : undefined}
                           onContextMenu={event => handleMessageContextMenu(event, msg)}
                         >
@@ -1064,19 +1623,59 @@ export default function CommunityChatApp({
                                   </span>
                                 </button>
                               ) : null}
-                              {msg.content ? renderLinkifiedText(msg.content) : null}
+                              {segments.length > 0 ? (
+                                <p className="cchat__text">
+                                  {segments.map((seg, index) => {
+                                    if (seg.type === 'link') {
+                                      return <a key={index} href={seg.text} target="_blank" rel="noreferrer">{seg.text}</a>
+                                    }
+                                    if (seg.type === 'mention') {
+                                      const targetNick = msg.mentions?.find(item => item.publicId === seg.publicId)?.nickname
+                                      const canMentionBack = Boolean(seg.publicId && seg.publicId !== currentUser?.publicId && targetNick)
+                                      const mentionCopyKey = `mention-${msg.id}-${index}`
+                                      const mentionCopied = copiedIdKey === mentionCopyKey
+                                      const title = seg.isAll
+                                        ? '提及了群内所有人'
+                                        : canMentionBack
+                                          ? `用户 ID：${seg.publicId}（点击 @ TA）`
+                                          : mentionCopied
+                                            ? '已复制用户 ID'
+                                            : `用户 ID：${seg.publicId}（点击复制）`
+                                      return (
+                                        <button
+                                          key={index}
+                                          type="button"
+                                          className={`cchat__mention${seg.isSelf ? ' cchat__mention--me' : ''}${mentionCopied ? ' cchat__mention--copied' : ''}`}
+                                          title={title}
+                                          onClick={() => {
+                                            if (seg.isAll) return
+                                            if (canMentionBack && seg.publicId && targetNick) {
+                                              applyMentionInsertion(seg.publicId, targetNick)
+                                            } else if (seg.publicId) {
+                                              void copyUserId(seg.publicId, mentionCopyKey)
+                                            }
+                                          }}
+                                        >
+                                          {seg.text}
+                                        </button>
+                                      )
+                                    }
+                                    return <span key={index}>{seg.text}</span>
+                                  })}
+                                </p>
+                              ) : null}
                               {msg.attachments.length > 0 ? (
-                                <div className="cchat__attachments">
+                                <div className={`cchat__attachments${stickerOnly ? ' cchat__attachments--sticker' : ''}`}>
                                   {msg.attachments.map((att, index) =>
                                     att.kind === 'image' ? (
                                       <button
                                         key={`${att.url}-${index}`}
                                         type="button"
-                                        className="cchat__img-btn"
+                                        className={stickerOnly ? 'cchat__sticker-msg-btn' : 'cchat__img-btn'}
                                         title={`点击查看大图：${att.name}`}
                                         onClick={() => setPreviewImage({ url: att.url, name: att.name })}
                                       >
-                                        <img src={att.url} alt={att.name} loading="lazy" />
+                                        <img src={att.url} alt={att.name} />
                                       </button>
                                     ) : (
                                       <a
@@ -1103,34 +1702,95 @@ export default function CommunityChatApp({
                   )
                 })
               )}
+              </div>
             </div>
 
-            {unreadBelow > 0 ? (
-              <button
-                type="button"
-                className="cchat__jump-bottom"
-                onClick={() => {
-                  scrollToBottom(true)
-                  markLatestRead(messagesRef.current)
-                }}
-              >
-                ↓ {unreadBelow} 条新消息
-              </button>
+            {unreadMentionIds.length > 0 || unreadBelow > 0 ? (
+              <div className="cchat__floating-jumps">
+                {unreadMentionIds.length > 0 ? (
+                  <div className="cchat__jump-mention">
+                    <button
+                      type="button"
+                      className="cchat__jump-mention-btn"
+                      disabled={jumpingMessageId !== null}
+                      onClick={() => {
+                        const [targetId, ...rest] = unreadMentionIds
+                        setUnreadMentionIds(rest)
+                        if (targetId !== undefined) void handleJumpToMessage(targetId)
+                      }}
+                    >
+                      @ 有人提到了你{unreadMentionIds.length > 1 ? ` (${unreadMentionIds.length})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      className="cchat__jump-mention-close"
+                      title="忽略提醒"
+                      aria-label="忽略提及提醒"
+                      onClick={() => setUnreadMentionIds([])}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ) : null}
+                {unreadBelow > 0 ? (
+                  <button
+                    type="button"
+                    className="cchat__jump-bottom"
+                    onClick={() => {
+                      scrollToBottom(true)
+                      markLatestRead(messagesRef.current)
+                      requestAnimationFrame(() => pruneVisibleUnreadMentions())
+                    }}
+                  >
+                    ↓ {unreadBelow} 条新消息
+                  </button>
+                ) : null}
+              </div>
             ) : null}
           </div>
 
           <div
+            ref={composerRef}
             className="cchat__composer"
             onDragOver={event => event.preventDefault()}
             onDrop={handleDrop}
           >
+            {mentionTrigger ? (
+              <MentionPicker
+                options={mentionOptions}
+                activeIndex={mentionActiveIndex}
+                loading={mentionLoading}
+                query={mentionTrigger.query}
+                onHover={setMentionActiveIndex}
+                onSelect={selectMentionOption}
+              />
+            ) : null}
+            <div
+              className="cchat__composer-resizer"
+              role="separator"
+              tabIndex={0}
+              aria-orientation="horizontal"
+              aria-label="调整输入框高度"
+              aria-controls={composerInputId}
+              aria-valuemin={COMPOSER_MIN_HEIGHT}
+              aria-valuemax={composerMaxHeight}
+              aria-valuenow={composerHeightDisplay}
+              title="上下拖动调整输入框高度，双击恢复自动高度"
+              onPointerDown={startComposerResize}
+              onPointerMove={moveComposerResize}
+              onPointerUp={finishComposerResize}
+              onPointerCancel={finishComposerResize}
+              onLostPointerCapture={finishComposerResize}
+              onDoubleClick={resetComposerHeight}
+              onKeyDown={resizeComposerWithKeyboard}
+            />
             {reply ? (
               <div className="cchat__reply-bar">
                 <span>
                   回复 <strong>{replyTarget?.sender.nickname ?? reply.nickname}</strong>：
                   {!replyTarget ? '原消息未加载' : replyTarget.deleted
                     ? '原消息已被管理员删除'
-                    : (replyTarget.content || `[${replyTarget.attachments.length} 个附件]`)}
+                    : (replyTarget.content || (isStickerOnlyMessage(replyTarget) ? '[表情包]' : `[${replyTarget.attachments.length} 个附件]`))}
                 </span>
                 <button type="button" aria-label="取消回复" onClick={() => setReply(null)}>×</button>
               </div>
@@ -1221,16 +1881,32 @@ export default function CommunityChatApp({
                 accountKey={accountKey}
                 container={chatRef}
                 disabled={sending}
+                favoriteStickers={favoriteStickers}
+                recentStickers={recentStickers}
                 onPick={insertEmoji}
+                onPickSticker={sticker => void handleSendSticker(sticker)}
+                onToggleFavoriteSticker={handleToggleFavoriteSticker}
               />
               <textarea
+                id={composerInputId}
                 ref={textareaRef}
                 className="cchat__textarea"
                 rows={1}
                 disabled={sending}
                 value={draft}
-                placeholder={uploadsEnabled ? '发条消息吧…（Enter 发送，Shift+Enter 换行，支持粘贴或拖入图片/文件）' : '发条消息吧…（Enter 发送，Shift+Enter 换行）'}
-                onChange={event => setDraft(event.target.value)}
+                placeholder={uploadsEnabled ? '发条消息吧…（输入 @ 可提及成员，Enter 发送，支持粘贴或拖入图片/文件）' : '发条消息吧…（输入 @ 可提及成员，Enter 发送，Shift+Enter 换行）'}
+                onChange={event => {
+                  const nextVal = event.target.value
+                  setDraft(nextVal)
+                  updateMentionTriggerFromInput(nextVal, event.target.selectionStart)
+                }}
+                onClick={event => updateMentionTriggerFromInput(event.currentTarget.value, event.currentTarget.selectionStart)}
+                onKeyUp={event => {
+                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
+                    updateMentionTriggerFromInput(event.currentTarget.value, event.currentTarget.selectionStart)
+                  }
+                }}
+                onBlur={() => setMentionTrigger(null)}
                 onKeyDown={handleComposerKeyDown}
                 onPaste={handlePaste}
               />
@@ -1274,6 +1950,41 @@ export default function CommunityChatApp({
               复制文本
             </button>
           ) : null}
+          {(() => {
+            const stickerAtt = findPrimaryStickerAttachment(menuMessage)
+            const stickerItem = stickerAtt ? attachmentToStickerItem(stickerAtt) : null
+            if (!stickerItem) return null
+            const favorited = isStickerFavorited(favoriteStickers, stickerItem.url)
+            return (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cchat__menu-item"
+                  disabled={sending}
+                  onClick={() => {
+                    setContextMenu(null)
+                    void handleSendSticker(stickerItem)
+                  }}
+                >
+                  <WorkspaceIcon name="Smile" size={14} />
+                  再发一张
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cchat__menu-item"
+                  onClick={() => {
+                    handleToggleFavoriteSticker(stickerItem)
+                    setContextMenu(null)
+                  }}
+                >
+                  <WorkspaceIcon name="Heart" size={14} />
+                  {favorited ? '取消收藏表情' : '添加到收藏表情'}
+                </button>
+              </>
+            )
+          })()}
           <button
             type="button"
             role="menuitem"
@@ -1287,6 +1998,20 @@ export default function CommunityChatApp({
             <WorkspaceIcon name="MessageSquare" size={14} />
             回复消息
           </button>
+          {menuMessage.sender.publicId !== currentUser?.publicId ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="cchat__menu-item"
+              onClick={() => {
+                setContextMenu(null)
+                applyMentionInsertion(menuMessage.sender.publicId, menuMessage.sender.nickname)
+              }}
+            >
+              <span className="cchat__menu-at" aria-hidden="true">@</span>
+              @ TA
+            </button>
+          ) : null}
           {isAdmin ? (
             <>
               <div className="cchat__menu-sep" />
@@ -1325,7 +2050,7 @@ export default function CommunityChatApp({
               <strong>{pendingMessage.sender.nickname}：</strong>
               {pendingMessage.deleted
                 ? `${formatTime(pendingMessage.createdAt)} 发送的消息。恢复后，所有群成员都能再次看到原文、附件和引用内容。`
-                : (pendingMessage.content || `[${pendingMessage.attachments.length} 个附件]`)}
+                : (pendingMessage.content || (isStickerOnlyMessage(pendingMessage) ? '[表情包]' : `[${pendingMessage.attachments.length} 个附件]`))}
             </p>
             {!pendingMessage.deleted && (
               <input
@@ -1403,6 +2128,23 @@ export default function CommunityChatApp({
                 <small>支持 PNG、JPG、WebP、GIF，不超过 5MB</small>
               </div>
             </div>
+            {currentUser.publicId ? (
+              <div className="cchat__profile-field">
+                <span>用户 ID</span>
+                <div className="cchat__profile-id-row">
+                  <code className="cchat__profile-id-value" title={currentUser.publicId}>
+                    {currentUser.publicId}
+                  </code>
+                  <button
+                    type="button"
+                    className={`cchat__profile-copy-btn${copiedIdKey === 'profile' ? ' cchat__profile-copy-btn--copied' : ''}`}
+                    onClick={() => void copyUserId(currentUser.publicId, 'profile')}
+                  >
+                    {copiedIdKey === 'profile' ? '已复制' : '复制'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
             <label className="cchat__profile-field">
               <span>昵称（1～32 字）</span>
               <input

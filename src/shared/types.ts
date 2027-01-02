@@ -3,13 +3,19 @@ import type { PortableImportPreview, PortableImportState, PortableLocalConfigura
 import type { FocusDraftSnapshot } from './focus-drafts'
 import type { ReleaseNoteDetail, ReleaseNoteRead, ReleaseNoteRequest, ReleaseNotesPage, ReleaseNotesPageRequest, ReleaseNotesReadAll, ReleaseNotesReadAllRequest, ReleaseNotesResult } from './release-notes'
 import type { DeepSeekModelConfig, DeepSeekModelInput, DeepSeekModelResult } from './deepseek-model'
-import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
+import type { FeedbackDraft, FeedbackUploadDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
 import type {
   CommunityChatAttachment, CommunityChatBadgeState, CommunityChatDeleteRequest, CommunityChatDeleteResponse,
+  CommunityChatMembersQuery, CommunityChatMembersResponse,
   CommunityChatMessage, CommunityChatMessagesPage, CommunityChatMessagesQuery, CommunityChatPushEvent,
   CommunityChatResult, CommunityChatRoomOverview, CommunityChatSendDraft, CommunityChatSyncQuery,
   CommunityChatSyncResponse, CommunityChatUploadDraft
 } from './community-chat'
+import type {
+  CommunityStickerCatalogSummary,
+  CommunityStickerListQuery,
+  CommunityStickerPage
+} from './community-stickers'
 import type {
   AccountTerminalNote, AccountTerminalNoteCursor, AccountTerminalNoteImport, AccountTerminalNoteSummary, AccountTerminalNotesPage, AccountTerminalNotesResult
 } from './account-terminal-notes'
@@ -76,11 +82,15 @@ export const IpcChannels = {
   releaseNotesChanged: 'release-notes:changed',
   deepseekModelGet: 'deepseek-model:get',
   deepseekModelChanged: 'deepseek-model:changed',
+  feedbackUpload: 'feedback:upload',
+  feedbackUploadCancel: 'feedback:upload-cancel',
+  feedbackUploadProgress: 'feedback:upload-progress',
   feedbackSubmit: 'feedback:submit',
   feedbackList: 'feedback:list',
   communityChatOpen: 'community-chat:open',
   communityChatBadge: 'community-chat:badge',
   communityChatRoom: 'community-chat:room',
+  communityChatMembers: 'community-chat:members',
   communityChatMessages: 'community-chat:messages',
   communityChatSync: 'community-chat:sync',
   communityChatSend: 'community-chat:send',
@@ -89,6 +99,9 @@ export const IpcChannels = {
   communityChatRestore: 'community-chat:restore',
   communityChatRead: 'community-chat:read',
   communityChatEvent: 'community-chat:event',
+  communityChatStickerCategories: 'community-chat:sticker-categories',
+  communityChatStickerList: 'community-chat:sticker-list',
+  communityChatStickerRefresh: 'community-chat:sticker-refresh',
   backendAuthRefresh: 'backend-auth:refresh',
   backendProfileUpdate: 'backend-auth:update-profile',
   backendAvatarUpload: 'backend-auth:upload-avatar',
@@ -3038,7 +3051,10 @@ export interface AppApi {
   onReleaseNotesChanged(listener: () => void): () => void
   getDeepSeekModel(force?: boolean): Promise<DeepSeekModelResult>
   onDeepSeekModelChanged(listener: () => void): () => void
-  /** Text-only feedback (bug / feature / improvement / other); requires a backend login. */
+  uploadFeedbackAttachment(file: FeedbackUploadDraft): Promise<FeedbackResult<string>>
+  cancelFeedbackUpload(uploadId: string): void
+  onFeedbackUploadProgress(listener: (progress: { uploadId: string; percent: number }) => void): () => void
+  /** Signed-in feedback with optional pre-uploaded attachments. */
   submitFeedback(draft: FeedbackDraft): Promise<FeedbackResult<FeedbackItem>>
   /** The signed-in account's own feedback, newest first. */
   listFeedback(request?: FeedbackPageRequest): Promise<FeedbackResult<FeedbackPage>>
@@ -3046,6 +3062,7 @@ export interface AppApi {
   openCommunityChatWindow(): Promise<void>
   getCommunityChatBadge(): Promise<CommunityChatBadgeState>
   getCommunityChatRoom(): Promise<CommunityChatResult<CommunityChatRoomOverview>>
+  listCommunityChatMembers(query?: CommunityChatMembersQuery): Promise<CommunityChatResult<CommunityChatMembersResponse>>
   listCommunityChatMessages(query?: CommunityChatMessagesQuery): Promise<CommunityChatResult<CommunityChatMessagesPage>>
   syncCommunityChatMessages(query: CommunityChatSyncQuery): Promise<CommunityChatResult<CommunityChatSyncResponse>>
   uploadCommunityChatAttachments(files: CommunityChatUploadDraft[]): Promise<CommunityChatResult<CommunityChatAttachment[]>>
@@ -3053,6 +3070,9 @@ export interface AppApi {
   deleteCommunityChatMessage(request: CommunityChatDeleteRequest): Promise<CommunityChatResult<CommunityChatDeleteResponse>>
   restoreCommunityChatMessage(messageId: number): Promise<CommunityChatResult<CommunityChatMessage>>
   markCommunityChatRead(lastReadMessageId: number): Promise<CommunityChatResult<number>>
+  getCommunityStickerCategories(): Promise<CommunityChatResult<CommunityStickerCatalogSummary>>
+  listCommunityStickers(query?: CommunityStickerListQuery): Promise<CommunityChatResult<CommunityStickerPage>>
+  refreshCommunityStickers(): Promise<CommunityChatResult<CommunityStickerCatalogSummary>>
   onCommunityChatEvent(listener: (event: CommunityChatPushEvent) => void): () => void
   /** Re-read the signed-in account (including its role) from the backend; main window only. */
   refreshBackendProfile(): Promise<BackendAuthState>

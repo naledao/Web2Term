@@ -303,6 +303,7 @@ function lazyPlatformFixture(windowReady = true) {
     ['chatgpt', { platform: { id: 'chatgpt' }, embed: { retained: true } }],
     ['deepseek', { platform: { id: 'deepseek', homeUrl: 'https://chat.deepseek.com/' } }]
   ]), lastBounds: bounds, window: windowReady ? parent : null, environment: {}, pageLifecycleEpoch: 0,
+  ssh: { getState: () => ({ status: 'disconnected' }) }, probeEnvironment: async () => {},
   options: { settings: () => ({ theme: 'light' }), onSummaryChanged() {} }, runner: { getAutomation: () => ({ mode: 'auto' }) },
   embedHandlers() { return {} }, getComputerUseCapability() { return {} }, toolPrompt() { return '' }, refreshComputerUseStepContext() {} })
   return { runtime, parent, loads, views, bounds }

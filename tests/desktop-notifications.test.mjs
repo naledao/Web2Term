@@ -336,3 +336,23 @@ test('old notifications cannot replace another running conversation or focus a d
   f.subject.disposed = true
   assert.equal(f.subject.focusNotification(target), false)
 })
+
+test('community chat notification URIs round-trip valid message IDs and reject malformed inputs', () => {
+  const chatTarget = { kind: 'community-chat', messageId: 123456 }
+  const href = targets.notificationTargetUrl('web2term-dev', chatTarget)
+  assert.equal(href, 'web2term-dev://notification/community-chat?message=123456')
+  assert.deepEqual(plain(targets.parseNotificationTarget(href, 'web2term-dev')), chatTarget)
+  for (const invalid of [
+    'web2term-dev://notification/community-chat',
+    'web2term-dev://notification/community-chat?message=0',
+    'web2term-dev://notification/community-chat?message=-1',
+    'web2term-dev://notification/community-chat?message=01',
+    'web2term-dev://notification/community-chat?message=99999999999999999',
+    'web2term-dev://notification/community-chat?message=12&extra=1',
+    'web2term-dev://notification/community-chat?message=12&message=13',
+    'web2term-dev://notification/community-chat?message=12#hash',
+    'web2term://notification/community-chat?message=12'
+  ]) {
+    assert.equal(targets.parseNotificationTarget(invalid, 'web2term-dev'), null, invalid)
+  }
+})

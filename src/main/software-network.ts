@@ -43,11 +43,13 @@ export async function softwareUploadWithProgress(
   body: Buffer,
   onProgress: (progress: UploadProgress) => void,
   timeoutMs = 90_000,
-  maxResponseBytes = 8 * 1024 * 1024
+  maxResponseBytes = 8 * 1024 * 1024,
+  signal?: AbortSignal
 ): Promise<SoftwareUploadResponse> {
   if (!configuration) throw new Error('软件网络尚未初始化，请重试。')
   await configuration
 
+  signal?.throwIfAborted()
   return await new Promise<SoftwareUploadResponse>((resolve, reject) => {
     let settled = false
     const req = net.request({
@@ -65,10 +67,17 @@ export async function softwareUploadWithProgress(
     const finish = (fn: () => void): void => {
       if (settled) return
       settled = true
+      signal?.removeEventListener('abort', abort)
       clearTimeout(timer)
       clearInterval(progressTimer)
       fn()
     }
+
+    const abort = (): void => finish(() => {
+      req.abort()
+      reject(new Error('Upload cancelled'))
+    })
+    signal?.addEventListener('abort', abort, { once: true })
 
     const timer = setTimeout(() => {
       finish(() => {

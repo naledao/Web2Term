@@ -130,11 +130,19 @@ const api: AppApi = {
     ipcRenderer.on(IpcChannels.deepseekModelChanged, handler)
     return () => ipcRenderer.removeListener(IpcChannels.deepseekModelChanged, handler)
   },
+  uploadFeedbackAttachment: file => ipcRenderer.invoke(IpcChannels.feedbackUpload, file),
+  cancelFeedbackUpload: uploadId => ipcRenderer.send(IpcChannels.feedbackUploadCancel, uploadId),
+  onFeedbackUploadProgress: listener => {
+    const handler = (_event: IpcRendererEvent, progress: Parameters<typeof listener>[0]): void => listener(progress)
+    ipcRenderer.on(IpcChannels.feedbackUploadProgress, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.feedbackUploadProgress, handler)
+  },
   submitFeedback: draft => ipcRenderer.invoke(IpcChannels.feedbackSubmit, draft),
   listFeedback: request => ipcRenderer.invoke(IpcChannels.feedbackList, request),
   openCommunityChatWindow: () => ipcRenderer.invoke(IpcChannels.communityChatOpen),
   getCommunityChatBadge: () => ipcRenderer.invoke(IpcChannels.communityChatBadge),
   getCommunityChatRoom: () => ipcRenderer.invoke(IpcChannels.communityChatRoom),
+  listCommunityChatMembers: query => ipcRenderer.invoke(IpcChannels.communityChatMembers, query),
   listCommunityChatMessages: query => ipcRenderer.invoke(IpcChannels.communityChatMessages, query),
   syncCommunityChatMessages: query => ipcRenderer.invoke(IpcChannels.communityChatSync, query),
   uploadCommunityChatAttachments: files => ipcRenderer.invoke(IpcChannels.communityChatUpload, files),
@@ -142,6 +150,9 @@ const api: AppApi = {
   deleteCommunityChatMessage: request => ipcRenderer.invoke(IpcChannels.communityChatDelete, request),
   restoreCommunityChatMessage: messageId => ipcRenderer.invoke(IpcChannels.communityChatRestore, messageId),
   markCommunityChatRead: lastReadMessageId => ipcRenderer.invoke(IpcChannels.communityChatRead, lastReadMessageId),
+  getCommunityStickerCategories: () => ipcRenderer.invoke(IpcChannels.communityChatStickerCategories),
+  listCommunityStickers: query => ipcRenderer.invoke(IpcChannels.communityChatStickerList, query),
+  refreshCommunityStickers: () => ipcRenderer.invoke(IpcChannels.communityChatStickerRefresh),
   onCommunityChatEvent: listener => {
     const handler = (_event: IpcRendererEvent, payload: Parameters<typeof listener>[0]): void => listener(payload)
     ipcRenderer.on(IpcChannels.communityChatEvent, handler)

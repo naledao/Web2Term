@@ -27,7 +27,8 @@ export function applyModeration(
   return messages.map(item => {
     let next = visible.get(item.id) ?? item
     if (removed.has(item.id)) {
-      next = { ...item, deleted: true, deletedAt: item.deletedAt ?? deletedAt, content: '', attachments: [] }
+      const { mentions: _mentions, mentionAll: _mentionAll, ...rest } = item
+      next = { ...rest, deleted: true, deletedAt: item.deletedAt ?? deletedAt, content: '', attachments: [] }
     }
     const quote = next.replyTo
     if (!quote) return next
