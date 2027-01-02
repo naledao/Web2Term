@@ -437,6 +437,7 @@ html, body, #root {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 4px;
 }
 
@@ -467,6 +468,7 @@ html, body, #root {
 }
 
 .cchat__bubble {
+  box-sizing: border-box;
   padding: 9px 13px;
   border-radius: 12px;
   border: 1px solid var(--line);
