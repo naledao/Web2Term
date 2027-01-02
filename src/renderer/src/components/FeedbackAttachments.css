@@ -1,0 +1,6 @@
+.feedback-links { display: grid; gap: 5px; margin: 8px 0; min-width: 0; }
+.feedback-links a { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--accent); font-size: 12px; text-decoration: none; }
+.feedback-links a:hover span { text-decoration: underline; }
+.feedback-links a span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.feedback-links a svg, .feedback-links a small { flex: none; }
+.feedback-links a small { color: var(--text-muted); font-size: 11px; }

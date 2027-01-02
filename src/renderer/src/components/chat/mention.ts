@@ -6,11 +6,16 @@ const DEFAULT_MAX_MENTIONS = 10
 const MAX_TRIGGER_QUERY_LEN = 32
 const URL_PATTERN = /(https?:\/\/[^\s<>"'`]+)/gi
 
+const USER_ID_PREFIX = 'usr_'
+const USER_ID_SHORT_MAX_LEN = USER_ID_PREFIX.length + 6
+
+// Kept in sync with formatShortUserId in ./userId.ts (inlined so Node's strip-types
+// test runner can execute this module directly without bundler extension resolution).
 function shortMentionUserId(publicId: string): string {
   const trimmed = publicId.trim()
   if (!trimmed) return ''
-  if (trimmed.length <= 10) return trimmed
-  return trimmed.slice(0, 10)
+  if (trimmed.length <= USER_ID_SHORT_MAX_LEN) return trimmed
+  return trimmed.slice(0, USER_ID_SHORT_MAX_LEN)
 }
 
 export interface ActiveMentionTrigger {
@@ -33,6 +38,10 @@ export type MessageTextSegment =
 
 function isWordCharBeforeAt(ch: string): boolean {
   return /^[A-Za-z0-9_.-]$/.test(ch)
+}
+
+function isMentionContinuationChar(ch: string | undefined): boolean {
+  return ch !== undefined && /^[A-Za-z0-9_\u4e00-\u9fff(]$/.test(ch)
 }
 
 /**
@@ -90,10 +99,16 @@ export function insertMentionIntoDraft(
 }
 
 export function hasMentionAllToken(text: string): boolean {
-  let idx = text.indexOf(MENTION_ALL_TOKEN)
-  while (idx !== -1) {
-    if (idx === 0 || !isWordCharBeforeAt(text[idx - 1])) return true
-    idx = text.indexOf(MENTION_ALL_TOKEN, idx + 1)
+  if (!text) return false
+  for (const part of text.split(URL_PATTERN)) {
+    if (!part || /^https?:\/\//i.test(part)) continue
+    let idx = part.indexOf(MENTION_ALL_TOKEN)
+    while (idx !== -1) {
+      const validBefore = idx === 0 || !isWordCharBeforeAt(part[idx - 1])
+      const validAfter = !isMentionContinuationChar(part[idx + MENTION_ALL_TOKEN.length])
+      if (validBefore && validAfter) return true
+      idx = part.indexOf(MENTION_ALL_TOKEN, idx + 1)
+    }
   }
   return false
 }
@@ -106,12 +121,40 @@ export function extractDraftMentions(
 ): { mentionPublicIds: string[]; mentionAll: boolean } {
   const mentionPublicIds: string[] = []
   const seen = new Set<string>()
-  for (const entry of tracked) {
-    if (!entry.publicId || !entry.token || seen.has(entry.publicId)) continue
-    if (!draft.includes(entry.token)) continue
-    seen.add(entry.publicId)
-    mentionPublicIds.push(entry.publicId)
-    if (mentionPublicIds.length >= maxMentions) break
+  const candidates = tracked
+    .filter(entry => Boolean(entry.publicId && entry.token))
+    .slice()
+    .sort((a, b) => b.token.length - a.token.length)
+
+  if (draft && candidates.length > 0) {
+    for (const part of draft.split(URL_PATTERN)) {
+      if (!part || /^https?:\/\//i.test(part)) continue
+      let i = 0
+      while (i < part.length && mentionPublicIds.length < maxMentions) {
+        if (part[i] === '@' && (i === 0 || !isWordCharBeforeAt(part[i - 1]))) {
+          let matched: DraftMentionEntry | null = null
+          for (const entry of candidates) {
+            if (
+              part.startsWith(entry.token, i) &&
+              !isMentionContinuationChar(part[i + entry.token.length])
+            ) {
+              matched = entry
+              break
+            }
+          }
+          if (matched) {
+            if (!seen.has(matched.publicId)) {
+              seen.add(matched.publicId)
+              mentionPublicIds.push(matched.publicId)
+            }
+            i += matched.token.length
+            continue
+          }
+        }
+        i += 1
+      }
+      if (mentionPublicIds.length >= maxMentions) break
+    }
   }
   return {
     mentionPublicIds,
@@ -185,7 +228,8 @@ interface MentionTokenSpec {
 function buildMentionTokenSpecs(
   mentions: readonly CommunityChatMention[] | undefined,
   mentionAll: boolean | undefined,
-  currentUserPublicId: string | null | undefined
+  currentUserPublicId: string | null | undefined,
+  senderPublicId?: string | null
 ): MentionTokenSpec[] {
   const specs: MentionTokenSpec[] = []
   const seen = new Set<string>()
@@ -195,7 +239,8 @@ function buildMentionTokenSpecs(
     specs.push(spec)
   }
   if (mentionAll) {
-    push({ token: MENTION_ALL_TOKEN, publicId: null, isAll: true, isSelf: true })
+    const allTargetsSelf = !currentUserPublicId || !senderPublicId || senderPublicId !== currentUserPublicId
+    push({ token: MENTION_ALL_TOKEN, publicId: null, isAll: true, isSelf: allTargetsSelf })
   }
   for (const item of mentions ?? []) {
     if (!item.nickname) continue
@@ -221,7 +266,10 @@ function segmentPlainChunk(chunk: string, specs: readonly MentionTokenSpec[]): M
     if (chunk[i] === '@' && (i === 0 || !isWordCharBeforeAt(chunk[i - 1]))) {
       let matched: MentionTokenSpec | null = null
       for (const spec of specs) {
-        if (chunk.startsWith(spec.token, i)) {
+        if (
+          chunk.startsWith(spec.token, i) &&
+          !isMentionContinuationChar(chunk[i + spec.token.length])
+        ) {
           matched = spec
           break
         }
@@ -258,10 +306,11 @@ export function segmentMessageContent(
   content: string,
   mentions: readonly CommunityChatMention[] | undefined,
   mentionAll: boolean | undefined,
-  currentUserPublicId: string | null | undefined
+  currentUserPublicId: string | null | undefined,
+  senderPublicId?: string | null
 ): MessageTextSegment[] {
   if (!content) return []
-  const specs = buildMentionTokenSpecs(mentions, mentionAll, currentUserPublicId)
+  const specs = buildMentionTokenSpecs(mentions, mentionAll, currentUserPublicId, senderPublicId)
   const parts = content.split(URL_PATTERN)
   const out: MessageTextSegment[] = []
   for (const part of parts) {

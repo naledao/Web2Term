@@ -58,6 +58,21 @@ test('insertMentionIntoDraft and extractDraftMentions track edits and admin @all
     mentionPublicIds: [],
     mentionAll: false
   })
+  // Prefix nickname collision, disambiguated duplicate removal, email, and URLs must not false-match.
+  const collisionTracked = [
+    { publicId: 'usr_aaaa00000000', token: '@小王' },
+    { publicId: 'usr_bbbb00000000', token: '@小王子' },
+    { publicId: 'usr_cccc00000000', token: '@11***@qq.com' },
+    { publicId: 'usr_dddd00000000', token: '@11***@qq.com(usr_dddd00)' },
+    { publicId: 'usr_eeee00000000', token: '@qq' }
+  ]
+  assert.deepEqual(
+    extractDraftMentions('@小王子 @11***@qq.com(usr_dddd00) foo@qq.com https://example.com/@小王/@所有人', collisionTracked, true),
+    {
+      mentionPublicIds: ['usr_bbbb00000000', 'usr_dddd00000000'],
+      mentionAll: false
+    }
+  )
 })
 
 test('segmentMessageContent highlights structured mentions including masked-email nicknames without breaking URLs', () => {
@@ -65,7 +80,8 @@ test('segmentMessageContent highlights structured mentions including masked-emai
     '@11***@qq.com 请看 https://example.com/@ignored 和 @所有人',
     [{ publicId: 'usr_a464cf000000', nickname: '11***@qq.com' }],
     true,
-    'usr_a464cf000000'
+    'usr_a464cf000000',
+    'usr_admin0000000'
   )
   assert.deepEqual(segments, [
     { type: 'mention', text: '@11***@qq.com', publicId: 'usr_a464cf000000', isAll: false, isSelf: true },
@@ -73,6 +89,21 @@ test('segmentMessageContent highlights structured mentions including masked-emai
     { type: 'link', text: 'https://example.com/@ignored' },
     { type: 'text', text: ' 和 ' },
     { type: 'mention', text: '@所有人', publicId: null, isAll: true, isSelf: true }
+  ])
+
+  // Sender's own @all is not highlighted as targeting self, and short nickname does not split longer @tokens.
+  const ownAllAndBoundary = segmentMessageContent(
+    '@所有人 @ab @abc',
+    [{ publicId: 'usr_ab0000000000', nickname: 'ab' }],
+    true,
+    'usr_admin0000000',
+    'usr_admin0000000'
+  )
+  assert.deepEqual(ownAllAndBoundary, [
+    { type: 'mention', text: '@所有人', publicId: null, isAll: true, isSelf: false },
+    { type: 'text', text: ' ' },
+    { type: 'mention', text: '@ab', publicId: 'usr_ab0000000000', isAll: false, isSelf: false },
+    { type: 'text', text: ' @abc' }
   ])
 })
 

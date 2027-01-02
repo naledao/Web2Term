@@ -269,7 +269,10 @@ export default function CommunityChatApp({
       expectedScrollTopRef.current = null
       smoothScrollTimerRef.current = setTimeout(() => {
         smoothScrollTimerRef.current = undefined
-        if (stickToBottomRef.current) pinToBottom()
+        if (stickToBottomRef.current) {
+          pinToBottom()
+          pruneVisibleUnreadMentions()
+        }
       }, 800)
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
       setUnreadBelow(0)
@@ -282,6 +285,29 @@ export default function CommunityChatApp({
     const latest = list[list.length - 1]
     if (!latest) return
     void window.api.markCommunityChatRead(latest.id)
+  }, [])
+
+  const pruneVisibleUnreadMentions = useCallback((): void => {
+    const container = listRef.current
+    if (!container) return
+    const viewRect = container.getBoundingClientRect()
+    if (viewRect.height <= 0) return
+    setUnreadMentionIds(prev => {
+      if (prev.length === 0) return prev
+      let changed = false
+      const next = prev.filter(id => {
+        const el = container.querySelector<HTMLElement>(`[data-message-id="${id}"]`)
+        if (!el) return true
+        const rect = el.getBoundingClientRect()
+        const visible = rect.bottom > viewRect.top + 8 && rect.top < viewRect.bottom - 8
+        if (visible) {
+          changed = true
+          return false
+        }
+        return true
+      })
+      return changed ? next : prev
+    })
   }, [])
 
   const handleAuthFailure = useCallback((message: string): void => {
@@ -335,13 +361,18 @@ export default function CommunityChatApp({
         stickToBottomRef.current = true
         shouldScrollToBottomRef.current = true
         markLatestRead(pageRes.value.items)
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            pruneVisibleUnreadMentions()
+          })
+        })
       }
     } catch {
       setError('加载群聊失败，请重试。')
     } finally {
       setInitialLoading(false)
     }
-  }, [signedIn, handleAuthFailure, markLatestRead])
+  }, [signedIn, handleAuthFailure, markLatestRead, pruneVisibleUnreadMentions])
 
   const loadOlder = useCallback(async (): Promise<void> => {
     if (!signedIn || loadingOlder || !hasMore || !nextBeforeId) return
@@ -527,16 +558,22 @@ export default function CommunityChatApp({
         case 'window.activated':
           if (event.focusMessageId) {
             setUnreadMentionIds(prev => prev.filter(id => id !== event.focusMessageId))
-            void handleJumpToMessageRef.current(event.focusMessageId)
+            if (messagesRef.current.length === 0) {
+              initialFocusMessageIdRef.current = event.focusMessageId
+            } else {
+              markLatestRead(messagesRef.current)
+              void handleJumpToMessageRef.current(event.focusMessageId)
+            }
           } else {
             stickToBottomRef.current = true
             pinToBottom()
             markLatestRead(messagesRef.current)
+            requestAnimationFrame(() => pruneVisibleUnreadMentions())
           }
           break
       }
     })
-  }, [signedIn, currentUser?.publicId, handleAuthFailure, isNearBottom, markLatestRead, pinToBottom, syncAfterReconnect])
+  }, [signedIn, currentUser?.publicId, handleAuthFailure, isNearBottom, markLatestRead, pinToBottom, pruneVisibleUnreadMentions, syncAfterReconnect])
 
   // Mark messages read when focusing the chat window.
   useEffect(() => {
@@ -706,10 +743,12 @@ export default function CommunityChatApp({
         stickToBottomRef.current = true
         setUnreadBelow(0)
         markLatestRead(messagesRef.current)
+        pruneVisibleUnreadMentions()
       }
       return
     }
     stickToBottomRef.current = near
+    pruneVisibleUnreadMentions()
     if (el.scrollTop < 100 && hasMore && !loadingOlder) {
       void loadOlder()
     }
@@ -1046,6 +1085,9 @@ export default function CommunityChatApp({
           if (chosen) selectMentionOption(chosen)
           return
         }
+      } else if (mentionLoading && ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab')) {
+        event.preventDefault()
+        return
       }
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -1457,7 +1499,7 @@ export default function CommunityChatApp({
                   const copyKey = `msg-${msg.id}`
                   const idCopied = copiedIdKey === copyKey
                   const segments = msg.content
-                    ? segmentMessageContent(msg.content, msg.mentions, msg.mentionAll, currentUser?.publicId)
+                    ? segmentMessageContent(msg.content, msg.mentions, msg.mentionAll, currentUser?.publicId, msg.sender.publicId)
                     : []
                   return (
                     <div
@@ -1523,23 +1565,27 @@ export default function CommunityChatApp({
                                     if (seg.type === 'mention') {
                                       const targetNick = msg.mentions?.find(item => item.publicId === seg.publicId)?.nickname
                                       const canMentionBack = Boolean(seg.publicId && seg.publicId !== currentUser?.publicId && targetNick)
+                                      const mentionCopyKey = `mention-${msg.id}-${index}`
+                                      const mentionCopied = copiedIdKey === mentionCopyKey
                                       const title = seg.isAll
                                         ? '提及了群内所有人'
                                         : canMentionBack
                                           ? `用户 ID：${seg.publicId}（点击 @ TA）`
-                                          : `用户 ID：${seg.publicId}（点击复制）`
+                                          : mentionCopied
+                                            ? '已复制用户 ID'
+                                            : `用户 ID：${seg.publicId}（点击复制）`
                                       return (
                                         <button
                                           key={index}
                                           type="button"
-                                          className={`cchat__mention${seg.isSelf ? ' cchat__mention--me' : ''}`}
+                                          className={`cchat__mention${seg.isSelf ? ' cchat__mention--me' : ''}${mentionCopied ? ' cchat__mention--copied' : ''}`}
                                           title={title}
                                           onClick={() => {
                                             if (seg.isAll) return
                                             if (canMentionBack && seg.publicId && targetNick) {
                                               applyMentionInsertion(seg.publicId, targetNick)
                                             } else if (seg.publicId) {
-                                              void copyUserId(seg.publicId, `mention-${msg.id}-${index}`)
+                                              void copyUserId(seg.publicId, mentionCopyKey)
                                             }
                                           }}
                                         >
@@ -1626,6 +1672,7 @@ export default function CommunityChatApp({
                     onClick={() => {
                       scrollToBottom(true)
                       markLatestRead(messagesRef.current)
+                      requestAnimationFrame(() => pruneVisibleUnreadMentions())
                     }}
                   >
                     ↓ {unreadBelow} 条新消息
@@ -1776,7 +1823,7 @@ export default function CommunityChatApp({
                 rows={1}
                 disabled={sending}
                 value={draft}
-                placeholder={uploadsEnabled ? '发条消息吧…（输入 @ 可提及成员，Enter 发送，Shift+Enter 换行）' : '发条消息吧…（输入 @ 可提及成员，Enter 发送，Shift+Enter 换行）'}
+                placeholder={uploadsEnabled ? '发条消息吧…（输入 @ 可提及成员，Enter 发送，支持粘贴或拖入图片/文件）' : '发条消息吧…（输入 @ 可提及成员，Enter 发送，Shift+Enter 换行）'}
                 onChange={event => {
                   const nextVal = event.target.value
                   setDraft(nextVal)

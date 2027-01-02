@@ -64,6 +64,52 @@ function fixture(ids = [], current = ids[0] ?? null, groups = []) {
   return { actions, context, runtimes, disposed, snapshots, persisted, selected, archived, paused, unarchived, purged, savedRecords, persistedRuntimes, get archivedBroadcasts() { return archivedBroadcasts }, get splashCloses() { return splashCloses }, get shown() { return shown } }
 }
 
+test('restoration saves each final state once and broadcasts only complete session and group lists', () => {
+  const names = ['restoreManagedSessions', 'persistManagedSession', 'broadcastManagedSessions', 'broadcastGroups']
+  const body = names.map(name => ast.statements.find(node =>
+    ts.isFunctionDeclaration(node) && node.name?.text === name).getText(ast)).join('\n')
+  const records = Array.from({ length: 100 }, (_, i) => ({ id: String(i), platformId: 'chatgpt' }))
+  const sent = [], saved = [], bindings = []
+  let count = 0, reads = 0
+  const ctx = {
+    pendingRestoreWrites: null, platformById: () => ({}),
+    store: {
+      listManagedSessions() { reads++; return records },
+      upsertManagedSession(row) { saved.push(row) },
+      setSetting(key, value) { bindings.push([key, JSON.parse(value)]) }
+    },
+    IpcChannels: { managerSessionsChanged: 'sessions', groupsChanged: 'groups' },
+    managerWindow: { isDestroyed: () => false, webContents: { send: (...args) => sent.push(args) } },
+    managedSessions: () => count, groupManager: { listSummaries: () => count },
+    inheritWorkspaceProjectNotes(_store, rows) { assert.equal(rows, records) },
+    createSession(_kind, activate, record) {
+      assert.equal(activate, false)
+      assert.equal(record, records[count++])
+      const runtime = {
+        id: record.id, isDisposed: () => false, cwd: '',
+        persistentState: () => ({ id: record.id, localCwd: runtime.cwd }),
+        web2term: record.id === '3' ? { persistentBinding: () => ({ cwd: runtime.cwd }) } : null
+      }
+      ctx.persistManagedSession(runtime)
+      runtime.cwd = '/workspace/' + record.id
+      ctx.persistManagedSession(runtime)
+      ctx.broadcastManagedSessions()
+      ctx.broadcastGroups()
+    }
+  }
+  new Script(ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInNewContext(ctx)
+  ctx.restoreManagedSessions(ctx.store)
+  assert.equal(reads, 1)
+  assert.deepEqual(saved, records.map(({ id }) => ({ id, localCwd: '/workspace/' + id })))
+  assert.deepEqual(bindings, [['web2termSession:3', { cwd: '/workspace/3' }]])
+  assert.deepEqual(sent, [['sessions', 100], ['groups', 100]])
+  ctx.broadcastManagedSessions()
+  assert.equal(sent.length, 3, 'normal updates resume immediately')
+  ctx.createSession = () => { throw new Error('failed restore') }
+  assert.throws(() => ctx.restoreManagedSessions(ctx.store), /failed restore/)
+  assert.equal(ctx.pendingRestoreWrites, null)
+})
+
 test('archiving the last chat disposes it, pauses tasks, keeps records, and broadcasts an empty workspace', () => {
   const app = fixture(['last'])
   assert.equal(app.actions.archiveSession('last'), true)

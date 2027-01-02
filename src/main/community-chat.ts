@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { buildMultipartBody } from './multipart-upload'
 import type WebSocket from 'ws'
 import {
   COMMUNITY_CHAT_MAX_ATTACHMENTS,
@@ -172,32 +172,6 @@ function parseMessage(value: unknown): CommunityChatMessage {
   }
 }
 
-function buildMultipartBody(
-  files: Array<{ name: string; mimeType: string; data: Uint8Array }>
-): { contentType: string; body: Buffer } {
-  const boundary = `----Web2TermUpload${randomBytes(12).toString('hex')}`
-  const parts: Buffer[] = []
-  for (const file of files) {
-    const safeName = file.name.replace(/[\r\n]/g, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-    const safeMime = file.mimeType.replace(/[\r\n]/g, '') || 'application/octet-stream'
-    parts.push(
-      Buffer.from(
-        `--${boundary}\r\n` +
-        `Content-Disposition: form-data; name="files"; filename="${safeName}"\r\n` +
-        `Content-Type: ${safeMime}\r\n\r\n`,
-        'utf8'
-      )
-    )
-    parts.push(Buffer.from(file.data.buffer, file.data.byteOffset, file.data.byteLength))
-    parts.push(Buffer.from('\r\n', 'utf8'))
-  }
-  parts.push(Buffer.from(`--${boundary}--\r\n`, 'utf8'))
-  return {
-    contentType: `multipart/form-data; boundary=${boundary}`,
-    body: Buffer.concat(parts)
-  }
-}
-
 function parseRoom(value: unknown): CommunityChatRoom {
   const row = asObject(value)
   if (
@@ -362,6 +336,9 @@ export class CommunityChatService {
         this.setConnectionStatus('connected')
         if (reconnected) {
           this.onEvent({ type: 'resync.needed', reason: 'reconnected' })
+          if (!this.context().isChatWindowFocused()) {
+            void this.refreshInitialBadge()
+          }
         }
       })
 
@@ -444,6 +421,9 @@ export class CommunityChatService {
         if (this.unreadMentionIds.delete(payload.messageId) && this.unreadMentionCount > 0) {
           this.unreadMentionCount -= 1
           badgeChanged = true
+        } else if (payload.messageId > this.lastReadMessageId && this.unreadMentionCount > this.unreadMentionIds.size) {
+          // More unread mentions exist than our capped ID cache; reconcile exact count from backend.
+          void this.refreshInitialBadge()
         }
         if (badgeChanged) this.emitBadge()
         this.onEvent({
@@ -948,15 +928,22 @@ export class CommunityChatService {
         throw new CommunityChatError('已读消息编号无效。')
       }
       this.lastReadMessageId = Math.max(this.lastReadMessageId, lastReadMessageId)
-      for (const id of [...this.unreadMentionIds]) {
-        if (id <= this.lastReadMessageId) this.unreadMentionIds.delete(id)
-      }
       const prevUnread = this.unreadCount
       const prevMentions = this.unreadMentionCount
+      let removedMentions = 0
+      for (const id of [...this.unreadMentionIds]) {
+        if (id <= this.lastReadMessageId) {
+          this.unreadMentionIds.delete(id)
+          removedMentions += 1
+        }
+      }
       this.unreadCount = 0
-      this.unreadMentionCount = 0
-      this.unreadMentionIds.clear()
-      if (prevUnread !== 0 || prevMentions !== 0) {
+      if (this.unreadMentionIds.size === 0) {
+        this.unreadMentionCount = 0
+      } else {
+        this.unreadMentionCount = Math.max(this.unreadMentionIds.size, this.unreadMentionCount - removedMentions)
+      }
+      if (prevUnread !== this.unreadCount || prevMentions !== this.unreadMentionCount) {
         this.emitBadge()
       }
       const credentials = this.requireCredentials()

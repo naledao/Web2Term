@@ -659,6 +659,10 @@ html, body, #root {
   background: var(--accent);
 }
 
+.cchat__mention--copied {
+  box-shadow: 0 0 0 1.5px var(--ok);
+}
+
 .cchat__attachments {
   margin-top: 8px;
   display: flex;

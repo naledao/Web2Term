@@ -130,6 +130,13 @@ const api: AppApi = {
     ipcRenderer.on(IpcChannels.deepseekModelChanged, handler)
     return () => ipcRenderer.removeListener(IpcChannels.deepseekModelChanged, handler)
   },
+  uploadFeedbackAttachment: file => ipcRenderer.invoke(IpcChannels.feedbackUpload, file),
+  cancelFeedbackUpload: uploadId => ipcRenderer.send(IpcChannels.feedbackUploadCancel, uploadId),
+  onFeedbackUploadProgress: listener => {
+    const handler = (_event: IpcRendererEvent, progress: Parameters<typeof listener>[0]): void => listener(progress)
+    ipcRenderer.on(IpcChannels.feedbackUploadProgress, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.feedbackUploadProgress, handler)
+  },
   submitFeedback: draft => ipcRenderer.invoke(IpcChannels.feedbackSubmit, draft),
   listFeedback: request => ipcRenderer.invoke(IpcChannels.feedbackList, request),
   openCommunityChatWindow: () => ipcRenderer.invoke(IpcChannels.communityChatOpen),

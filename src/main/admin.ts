@@ -1,5 +1,5 @@
 import { isReleaseNotePlatform, type ReleaseNotePlatform } from '../shared/release-notes'
-import { FEEDBACK_CATEGORIES, FEEDBACK_MAX_CHARS } from '../shared/feedback'
+import { FEEDBACK_CATEGORIES, FEEDBACK_MAX_CHARS, feedbackAttachments } from '../shared/feedback'
 import type { FeedbackCategory } from '../shared/feedback'
 import { deepSeekModelInputProblem, isValidDeepSeekModelName, isValidDeepSeekThinkingEffort } from '../shared/deepseek-model'
 import type { DeepSeekModelConfig, DeepSeekModelInput } from '../shared/deepseek-model'
@@ -48,7 +48,7 @@ function adminItem(value: unknown): AdminFeedbackItem {
     (row.adminNote !== null && !text(row.adminNote, ADMIN_NOTE_MAX_CHARS * 2)) ||
     !text(user.publicId, 256) || !text(user.email, 254) || !text(user.nickname, 1024)) return invalid()
   return {
-    id, category: row.category, content: row.content, email: row.email, appVersion: row.appVersion, platform: row.platform,
+    id, category: row.category, content: row.content, attachments: feedbackAttachments(row.attachments), email: row.email, appVersion: row.appVersion, platform: row.platform,
     status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt,
     machineId: row.machineId as string | null, adminNote: row.adminNote as string | null,
     user: { publicId: user.publicId, email: user.email, nickname: user.nickname }
@@ -93,7 +93,7 @@ function userFeedback(value: unknown): FeedbackItem {
   const row = object(value)
   if (!isCategory(row.category) || typeof row.content !== 'string' || !integer(row.status) || !integer(row.createdAt) || !integer(row.updatedAt) ||
     !text(row.email, 254) || !text(row.appVersion, 64) || !text(row.platform, 128)) return invalid()
-  return { id: positiveId(row.id), category: row.category, content: row.content, email: row.email, appVersion: row.appVersion,
+  return { id: positiveId(row.id), category: row.category, content: row.content, attachments: feedbackAttachments(row.attachments), email: row.email, appVersion: row.appVersion,
     platform: row.platform, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt }
 }
 

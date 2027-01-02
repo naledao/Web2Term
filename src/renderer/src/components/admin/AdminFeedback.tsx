@@ -3,6 +3,7 @@ import { ADMIN_FEEDBACK_STATUSES, ADMIN_NOTE_MAX_CHARS, ADMIN_QUERY_MAX_CHARS } 
 import type { AdminFeedbackItem, AdminFeedbackQuery } from '../../../../shared/admin'
 import { FEEDBACK_CATEGORIES, FEEDBACK_CATEGORY_LABELS, FEEDBACK_STATUS_LABELS } from '../../../../shared/feedback'
 import type { FeedbackCategory } from '../../../../shared/feedback'
+import { FeedbackAttachments } from '../FeedbackAttachments'
 import AdminRefresh from './AdminRefresh'
 
 const PAGE_SIZE = 20
@@ -172,6 +173,7 @@ export default function AdminFeedback({ preset }: { preset?: FeedbackPreset | nu
             <span className="admin-row__meta">
               <span className="admin-tag">{FEEDBACK_CATEGORY_LABELS[item.category]}</span>
               <span className={`admin-status admin-status--${item.status}`}>{FEEDBACK_STATUS_LABELS[item.status] ?? '未知'}</span>
+              {item.attachments.length ? <span className="admin-row__noted">{item.attachments.length} 个附件</span> : null}
               {item.adminNote ? <span className="admin-row__noted" title="有内部备注">备注</span> : null}
               <time dateTime={new Date(item.createdAt).toISOString()}>{time(item.createdAt)}</time>
             </span>
@@ -196,6 +198,7 @@ export default function AdminFeedback({ preset }: { preset?: FeedbackPreset | nu
             <time className="admin-muted" dateTime={new Date(selected.createdAt).toISOString()}>{time(selected.createdAt)}</time>
           </div>
           <p className="admin-detail__content">{selected.content}</p>
+          <FeedbackAttachments files={selected.attachments} />
           <dl className="admin-detail__meta">
             <dt>提交账号</dt><dd>{selected.user.email}{selected.user.nickname && selected.user.nickname !== selected.user.email ? `（${selected.user.nickname}）` : ''}</dd>
             <dt>联系邮箱</dt><dd>{selected.email}</dd>

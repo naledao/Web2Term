@@ -9,11 +9,12 @@ import ts from 'typescript'
 const source = ts.createSourceFile('runtime.ts', readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
 const cls = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
 const names = ['canRunConversationInBackground', 'setActive', 'scheduledTaskReady', 'scheduledOwnerCurrent', 'sendScheduledTask',
-  'mailNotificationCurrent', 'toolPromptReadCurrent', 'embedHandlers', 'refreshRemoteRipgrep']
+  'mailNotificationCurrent', 'toolPromptReadCurrent', 'embedHandlers', 'refreshRemoteRipgrep', 'interruptGroupTurn', 'clearGroupTask']
 const body = names.map(name => cls.members.find(node => node.name?.getText(source) === name).getText(source)).join('\n')
 const Runtime = new Script(ts.transpileModule(`class Runtime { ${body} }; Runtime`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
 }).outputText).runInNewContext({ AbortController, Date, console, process: { platform: 'win32', arch: 'x64' },
+  writeEmbedVisibilityDiagnostic() {}, roundBounds: bounds => bounds,
   taskPausedByInput: task => task?.paused === true, computerUseSendBlock: () => null,
   sameScheduledTarget: (left, right) => JSON.stringify(left) === JSON.stringify(right),
   supportsPlatformAccounts: () => true, focusOwnerAccountId: owner => owner.accountId,
@@ -77,6 +78,22 @@ test('a due run wakes the original page only after owner and host checks and wai
   assert.deepEqual(f.sent, [])
   f.state.loading = false
   assert.equal(f.runtime.scheduledTaskReady(f.task, f.run), null)
+})
+
+test('a due run waits for a first terminal probe even when the page was preloaded', () => {
+  const f = fixture()
+  f.runtime.active = false
+  let probing = false
+  f.runtime.runner.hasInFlightWork = () => probing
+  const load = f.runtime.loadEmbed
+  f.runtime.loadEmbed = () => {
+    if (!f.state.loads) probing = true
+    return load()
+  }
+  assert.match(f.runtime.scheduledTaskReady(f.task, f.run), /终端环境探测/)
+  probing = false
+  assert.equal(f.runtime.scheduledTaskReady(f.task, f.run), null)
+  assert.equal(f.runtime.active, false)
 })
 
 test('re-enabling terminal mode on a reopened page unblocks scheduled runs', () => {

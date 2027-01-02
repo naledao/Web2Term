@@ -1,15 +1,18 @@
-import { FEEDBACK_CATEGORIES, FEEDBACK_MAX_CHARS, isFeedbackEmail } from '../shared/feedback'
+import { FEEDBACK_CATEGORIES, FEEDBACK_MAX_CHARS, FEEDBACK_MAX_ATTACHMENTS, FEEDBACK_MAX_FILE_BYTES, feedbackAttachments, isFeedbackEmail } from '../shared/feedback'
 import type { FeedbackCategory, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from '../shared/feedback'
 import type { BackendAuthState } from '../shared/types'
 import type { BackendConnectionCredentials } from './backend-auth'
+import { buildMultipartBody } from './multipart-upload'
+import type { softwareUploadWithProgress } from './software-network'
 
+const attachmentId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{16,128}$/.test(value)
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const API = '/api/v1/feedback'
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const MIN_INTERVAL_MS = 5_000
 
 class FeedbackError extends Error {
-  constructor(message: string, readonly loginRequired = false) { super(message) }
+  constructor(message: string, readonly loginRequired = false, readonly attachmentsInvalid = false) { super(message) }
 }
 
 interface FeedbackContext {
@@ -31,16 +34,18 @@ function item(value: unknown): FeedbackItem {
     typeof row.content !== 'string' || [...row.content].length > FEEDBACK_MAX_CHARS || typeof row.email !== 'string' || row.email.length > 254 ||
     typeof row.appVersion !== 'string' || row.appVersion.length > 64 || typeof row.platform !== 'string' || row.platform.length > 128 ||
     !integer(row.status) || row.status > 9 || !integer(row.createdAt) || !integer(row.updatedAt)) return invalid()
-  return { id, category: row.category as FeedbackCategory, content: row.content, email: row.email, appVersion: row.appVersion,
+  return { id, attachments: feedbackAttachments(row.attachments), category: row.category as FeedbackCategory, content: row.content, email: row.email, appVersion: row.appVersion,
     platform: row.platform, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt }
 }
 
 /**
  * Signed-in feedback API. The access token stays in the main process.
- *   POST {backend}/api/v1/feedback   { machineId, category, content, email, appVersion, platform } → 201 item
+ *   POST {backend}/api/v1/feedback/attachments → temporary attachment ID
+ *   POST {backend}/api/v1/feedback → 201 item
  *   GET  {backend}/api/v1/feedback?limit&offset                                                  → 200 page
  */
 export class FeedbackService {
+  private readonly uploads = new Map<string, AbortController>()
   private sending = false
   private lastSentAt = 0
   constructor(private readonly context: () => FeedbackContext, private readonly request: typeof fetch = fetch,
@@ -64,21 +69,33 @@ export class FeedbackService {
         signal: AbortSignal.timeout(20_000)
       })
     } catch { throw new FeedbackError('无法连接反馈服务或请求超时，请稍后重试。') }
-    const text = await this.read(response)
-    if (response.status !== expected) {
-      let message = ''
-      try { const body = object(JSON.parse(text)); if (typeof body.message === 'string' && body.message.length <= 200) message = body.message } catch { /* status text below */ }
-      if (response.status === 401) {
+    return this.parse(credentials, response.status, await this.read(response), expected)
+  }
+
+  private parse(credentials: BackendConnectionCredentials, status: number, text: string, expected: number, uploading = false): unknown {
+    if (status !== expected) {
+      let body: Record<string, unknown> = {}
+      try { body = object(JSON.parse(text)) } catch { /* status text below */ }
+      const message = typeof body.message === 'string' && body.message.length <= 200 ? body.message : ''
+      if (status === 400 && body.code === 'INVALID_FEEDBACK_ATTACHMENT') {
+        throw new FeedbackError('附件无效或已过期，请重新上传。', false, true)
+      }
+      if (status === 401) {
         this.onAuthRejected?.(credentials)
         throw new FeedbackError('登录已失效，请重新登录。', true)
       }
+      if (uploading) {
+        if (status === 404 || status === 405) throw new FeedbackError('后端暂不支持反馈附件，请更新后端。')
+        if (status === 413) throw new FeedbackError('附件超过上传大小限制。')
+        throw new FeedbackError(message || '上传附件失败，请重试。')
+      }
       throw new FeedbackError(
-        response.status >= 300 && response.status < 400 ? '后端返回了重定向，请在设置中填写最终服务地址。' :
-          response.status === 404 || response.status === 405 ? '后端尚未提供反馈接口，请更新后端服务。' :
-            response.status === 403 ? (message || '当前账号无法提交反馈。') :
-              response.status === 413 ? '反馈内容过长，请精简后重试。' :
-                response.status === 429 ? (message || '提交太频繁了，请稍后再试。') :
-                  response.status === 400 ? (message || '反馈内容未通过校验，请检查后重试。') : '反馈服务暂时不可用，请稍后重试。')
+        status >= 300 && status < 400 ? '后端返回了重定向，请在设置中填写最终服务地址。' :
+          status === 404 || status === 405 ? '后端尚未提供反馈接口，请更新后端服务。' :
+            status === 403 ? (message || '当前账号无法提交反馈。') :
+              status === 413 ? '反馈内容过长，请精简后重试。' :
+                status === 429 ? (message || '提交太频繁了，请稍后再试。') :
+                  status === 400 ? (message || '反馈内容未通过校验，请检查后重试。') : '反馈服务暂时不可用，请稍后重试。')
     }
     try { return JSON.parse(text) as unknown } catch { return invalid() }
   }
@@ -103,9 +120,43 @@ export class FeedbackService {
     return Buffer.concat(chunks).toString('utf8')
   }
 
-  private fail(error: unknown, fallback: string): { ok: false; message: string; loginRequired?: boolean } {
-    if (error instanceof FeedbackError) return { ok: false, message: error.message, ...(error.loginRequired ? { loginRequired: true } : {}) }
+  private fail(error: unknown, fallback: string): { ok: false; message: string; loginRequired?: boolean; attachmentsInvalid?: boolean } {
+    if (error instanceof FeedbackError) return { ok: false, message: error.message, ...(error.loginRequired ? { loginRequired: true } : {}),
+      ...(error.attachmentsInvalid ? { attachmentsInvalid: true } : {}) }
     return { ok: false, message: fallback }
+  }
+
+  cancelUpload(uploadId: string): void {
+    this.uploads.get(uploadId)?.abort()
+  }
+
+  async upload(input: unknown, upload: typeof softwareUploadWithProgress,
+    onProgress: (progress: { uploadId: string; percent: number }) => void): Promise<FeedbackResult<string>> {
+    const { name, mimeType, data, uploadId, accountKey } = object(input)
+    const controller = new AbortController()
+    try {
+      const { state, credentials } = this.signedIn()
+      if (accountKey !== `${state.auth.backendUrl}|${state.auth.user?.publicId ?? ''}`) throw new FeedbackError('账号已切换，请重新选择附件。')
+      if (typeof uploadId !== 'string' || !UUID.test(uploadId) || typeof name !== 'string' || !name.trim() ||
+        Buffer.byteLength(name) > 255 || /[\\/\x00-\x1f\x7f]/.test(name)) throw new FeedbackError('文件名无效或过长。')
+      if (!(data instanceof Uint8Array) || !data.byteLength) throw new FeedbackError('不能上传空文件。')
+      if (data.byteLength > FEEDBACK_MAX_FILE_BYTES) throw new FeedbackError('单个文件不能超过 20 MB。')
+      const type = typeof mimeType === 'string' && mimeType.length <= 128 ? mimeType : ''
+      const { body, contentType } = buildMultipartBody([{ name, data, mimeType: type }])
+      if (this.uploads.has(uploadId)) throw new FeedbackError('附件正在上传。')
+      this.uploads.set(uploadId, controller)
+      const response = await upload(credentials.backendUrl.replace(/\/$/u, '') + API + '/attachments?stream=1', {
+        Accept: 'application/x-ndjson, application/json',
+        Authorization: `Bearer ${credentials.accessToken}`,
+        'Content-Type': contentType
+      }, body, ({ percent }) => onProgress({ uploadId, percent }), 120_000, MAX_RESPONSE_BYTES, controller.signal)
+      const { attachments } = object(this.parse(credentials, response.status, response.bodyText, 200, true))
+      if (!Array.isArray(attachments) || attachments.length !== 1 || !attachmentId(attachments[0]?.id)) return invalid()
+      return { ok: true, value: attachments[0].id }
+    } catch (error) { return this.fail(error, '上传失败，请检查网络后重试。') }
+    finally {
+      if (typeof uploadId === 'string' && this.uploads.get(uploadId) === controller) this.uploads.delete(uploadId)
+    }
   }
 
   async submit(input: unknown): Promise<FeedbackResult<FeedbackItem>> {
@@ -121,13 +172,18 @@ export class FeedbackService {
       const email = ((draft.email as string | undefined) ?? '').trim()
       if (email && !isFeedbackEmail(email)) throw new FeedbackError('邮箱格式不正确。')
 
+      const ids = draft.attachmentIds ?? []
+      if (!Array.isArray(ids) || ids.length > FEEDBACK_MAX_ATTACHMENTS || !ids.every(attachmentId) || new Set(ids).size !== ids.length) {
+        throw new FeedbackError('附件无效，请重新上传。', false, true)
+      }
       const { state, credentials } = this.signedIn()
       if (this.sending) throw new FeedbackError('反馈正在提交，请稍候。')
       if (Date.now() - this.lastSentAt < MIN_INTERVAL_MS) throw new FeedbackError('提交太频繁了，请稍后再试。')
       const machineId = UUID.test(state.machineId) ? state.machineId.toLowerCase() : ''
       this.sending = true
       try {
-        const body = JSON.stringify({ machineId, category, content, email, appVersion: state.appVersion, platform: state.platform })
+        const body = JSON.stringify({ machineId, category, content, email, appVersion: state.appVersion, platform: state.platform,
+          ...(ids.length ? { attachmentIds: ids } : {}) })
         const created = item(await this.send(credentials, '', { method: 'POST', body }, 201))
         this.lastSentAt = Date.now()
         return { ok: true, value: created }

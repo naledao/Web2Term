@@ -571,7 +571,10 @@ export class SessionRuntime {
         !['waiting-model', 'responded'].includes(this.taskCoordinator.current(owner.platformId)?.progress?.phase ?? ''))) return false
       if (owner.accountId !== undefined && (!supportsPlatformAccounts(owner.platformId) || this.accountIdFor(owner.platformId) !== owner.accountId)) return false
       const entry = this.activeEmbed()
-      if (!entry.embed?.contents() && entry.conversationId === owner.conversationId) this.loadEmbed(entry.platform.id)
+      if (entry.conversationId === owner.conversationId && (!entry.embed?.contents() || !this.terminalRequested)) {
+        this.loadEmbed(entry.platform.id)
+        if (this.runner.hasInFlightWork()) return false
+      }
       const embed = entry.embed
       const status = embed?.getInterceptorStatus(), page = embed?.getState()
       return Boolean(page?.conversationId === owner.conversationId && !page.isLoading &&
@@ -699,6 +702,7 @@ export class SessionRuntime {
   private unsubscribeWindowsHelper: (() => void) | null = null
   private unregisterComputerUseTools: (() => void) | null = null
   private active = false
+  private terminalRequested = false
   private pageLifecycleEpoch = 0
   private idleBackgroundTimers?: Map<string, ReturnType<typeof setTimeout>>
   private idleBackgroundChecks?: Map<string, { invalidated: boolean }>
@@ -1271,7 +1275,7 @@ export class SessionRuntime {
         void this.probeEnvironment()
       } else if (next === null && state.status === 'error') {
         this.refreshDirectoryNotes()
-        void this.probeEnvironment()
+        if (this.terminalRequested) void this.probeEnvironment()
       } else {
         this.refreshDirectoryNotes()
       }
@@ -2392,11 +2396,20 @@ export class SessionRuntime {
     return entry.embed ?? this.ensureEmbed(entry.platform.id).embed!
   }
 
-  private loadEmbed(platformId: string): ChatGptEmbed {
+  private loadEmbed(platformId: string, purpose: 'use' | 'preload' = 'use'): ChatGptEmbed {
     const entry = this.ensureEmbed(platformId)
     const embed = entry.embed!
     const window = this.window
-    if (!this.disposed && window && !window.isDestroyed() && !embed.contents()) {
+    if (this.disposed || !window || window.isDestroyed()) return embed
+    // Selection, scheduled work and group turns need the terminal even if startup
+    // already preloaded the page. Remote connections probe in their ready callbacks.
+    if (purpose === 'use' && !this.terminalRequested) {
+      this.terminalRequested = true
+      if (!this.web2term && !this.remoteShell && this.ssh.getState().status !== 'connecting') {
+        void this.probeEnvironment()
+      }
+    }
+    if (!embed.contents()) {
       if (entry.conversationId && isEphemeralConversation(entry.platform, entry.conversationId)) {
         entry.localOnlyConversationId = entry.conversationId
         entry.conversationId = null
@@ -2429,9 +2442,8 @@ export class SessionRuntime {
   attach(parent: BrowserWindow, loadPage = false): void {
     if (this.window === parent && !parent.isDestroyed()) return
     this.window = parent
-    if (loadPage || this.active) this.loadEmbed(this.activePlatformId)
+    if (loadPage || this.active) this.loadEmbed(this.activePlatformId, this.active ? 'use' : 'preload')
     this.options.onSummaryChanged()
-    if (!this.web2term && this.ssh.getState().status !== 'connecting') void this.probeEnvironment()
   }
 
   setActive(active: boolean): void {
@@ -2805,7 +2817,7 @@ export class SessionRuntime {
       this.deferredCommands.clear()
       this.lastSummaryTaskRunning = false
       this.focusChat.context(platformId, next.conversationId)
-      const embed = loadPage ? this.loadEmbed(platformId) : null
+      const embed = loadPage ? this.loadEmbed(platformId, this.active || pendingCompaction ? 'use' : 'preload') : null
       this.applyVisibility()
       this.syncAutonomousTask(platformId, next.conversationId)
       this.refreshComputerUseCapabilities()
@@ -6386,6 +6398,7 @@ export class SessionRuntime {
     if (!this.promptInjectionEnabled || terminalModeEnabled === false) return '等待启用原对话的终端模式和提示词注入。'
     if (this.taskCoordinator.waitingForUser(task.owner.platformId)) return '等待用户回答原任务的问题。'
     const embed = this.loadEmbed(entry.platform.id)
+    if (this.runner.hasInFlightWork()) return '等待终端环境探测完成。'
     const page = embed.getState(), status = embed.getInterceptorStatus()
     if (page.isLoading || !status.installed || page.conversationId !== task.owner.conversationId) return '等待原对话页面就绪。'
     if (status.pendingQuestion) return '等待用户回答原任务的问题。'

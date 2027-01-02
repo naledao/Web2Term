@@ -1,7 +1,7 @@
 import type { DesktopInputWarning, EmergencyStopState, EmergencyStopResetResult } from './emergency-stop'
 import type { ReleaseNoteDetail, ReleaseNoteRead, ReleaseNoteRequest, ReleaseNotesPage, ReleaseNotesPageRequest, ReleaseNotesReadAll, ReleaseNotesReadAllRequest, ReleaseNotesResult } from './release-notes'
 import type { DeepSeekModelConfig, DeepSeekModelInput, DeepSeekModelResult } from './deepseek-model'
-import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
+import type { FeedbackDraft, FeedbackUploadDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
 import type {
   CommunityChatAttachment, CommunityChatBadgeState, CommunityChatDeleteRequest, CommunityChatDeleteResponse,
   CommunityChatMembersQuery, CommunityChatMembersResponse,
@@ -62,6 +62,9 @@ export const IpcChannels = {
   releaseNotesChanged: 'release-notes:changed',
   deepseekModelGet: 'deepseek-model:get',
   deepseekModelChanged: 'deepseek-model:changed',
+  feedbackUpload: 'feedback:upload',
+  feedbackUploadCancel: 'feedback:upload-cancel',
+  feedbackUploadProgress: 'feedback:upload-progress',
   feedbackSubmit: 'feedback:submit',
   feedbackList: 'feedback:list',
   communityChatOpen: 'community-chat:open',
@@ -3012,7 +3015,10 @@ export interface AppApi {
   onReleaseNotesChanged(listener: () => void): () => void
   getDeepSeekModel(force?: boolean): Promise<DeepSeekModelResult>
   onDeepSeekModelChanged(listener: () => void): () => void
-  /** Text-only feedback (bug / feature / improvement / other); requires a backend login. */
+  uploadFeedbackAttachment(file: FeedbackUploadDraft): Promise<FeedbackResult<string>>
+  cancelFeedbackUpload(uploadId: string): void
+  onFeedbackUploadProgress(listener: (progress: { uploadId: string; percent: number }) => void): () => void
+  /** Signed-in feedback with optional pre-uploaded attachments. */
   submitFeedback(draft: FeedbackDraft): Promise<FeedbackResult<FeedbackItem>>
   /** The signed-in account's own feedback, newest first. */
   listFeedback(request?: FeedbackPageRequest): Promise<FeedbackResult<FeedbackPage>>
