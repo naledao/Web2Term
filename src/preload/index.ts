@@ -977,6 +977,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   updateGroup: (groupId, patch) => ipcRenderer.invoke(IpcChannels.groupUpdate, groupId, patch),
   resetGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupReset, groupId),
   archiveGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupArchive, groupId),
+  dissolveGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupDissolve, groupId),
   listArchivedGroups: () => ipcRenderer.invoke(IpcChannels.groupsArchivedList),
   onArchivedGroupsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, items: import('../shared/group-chat').ArchivedGroupSummary[]): void => listener(items)

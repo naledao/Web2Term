@@ -175,13 +175,14 @@ export function CreateGroupDialog({ projects, initialProjectId, onClose, onCreat
   </AppPopover>
 }
 
-export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved, onArchived }: {
+export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved, onArchived, onDissolved }: {
   group: AgentGroup
   agents: GroupAgent[]
   projects: WorkspaceProject[]
   onClose(): void
   onSaved(group: AgentGroup): void
   onArchived(): void
+  onDissolved?(): void
 }): ReactElement {
   const [title, setTitle] = useState(group.title)
   const [projectId, setProjectId] = useState(group.projectId ?? '')
@@ -191,6 +192,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   const [maxRelayTurns, setMaxRelayTurns] = useState(group.maxRelayTurns)
   const [busy, setBusy] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
+  const [confirmDissolve, setConfirmDissolve] = useState(false)
   const [error, setError] = useState('')
 
   const submit = async (event: FormEvent): Promise<void> => {
@@ -238,6 +240,22 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
     try {
       if (!await window.api.archiveGroup(group.id)) throw new Error('群聊已归档或不可用。')
       onArchived()
+    } catch (cause) {
+      setError(cleanError(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const dissolve = async (): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      if (!await window.api.dissolveGroup(group.id)) throw new Error('群聊不可用或已解散。')
+      clearGroupDraftAndCache(group.id)
+      setConfirmDissolve(false)
+      ;(onDissolved ?? onArchived)()
     } catch (cause) {
       setError(cleanError(cause))
     } finally {
@@ -301,8 +319,16 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
           <button type="button" className="group-dialog__btn" disabled={busy} onClick={() => setConfirmReset(false)}>取消</button>
           <button type="button" className="group-dialog__btn is-danger" disabled={busy} onClick={() => void reset()}>{busy ? '重置中…' : '确认重置'}</button>
         </div>
+      </div> : confirmDissolve ? <div className="group-dialog__help-panel" role="alertdialog" aria-label="确认解散群聊">
+        <p><strong>确认解散群聊？</strong></p>
+        <p>将停止当前派发并解散本群聊，群内全部成员的底层会话将恢复回左侧独立单聊列表（保留完整历史、终端与工具状态，不会被归档）。本群的群聊时间线记录将被清除。</p>
+        <div className="group-dialog__footer">
+          <button type="button" className="group-dialog__btn" disabled={busy} onClick={() => setConfirmDissolve(false)}>取消</button>
+          <button type="button" className="group-dialog__btn is-danger" disabled={busy} onClick={() => void dissolve()}>{busy ? '解散中…' : '确认解散'}</button>
+        </div>
       </div> : <div className="group-dialog__footer">
-        <button type="button" className="group-dialog__btn is-danger" disabled={busy} onClick={() => { setError(''); setConfirmReset(true) }}>重置群聊</button>
+        <button type="button" className="group-dialog__btn is-danger" disabled={busy} onClick={() => { setError(''); setConfirmDissolve(false); setConfirmReset(true) }}>重置群聊</button>
+        <button type="button" className="group-dialog__btn is-danger" disabled={busy} title="解散群聊并将所有成员恢复为独立单聊" onClick={() => { setError(''); setConfirmReset(false); setConfirmDissolve(true) }}>解散群聊</button>
         <button type="button" className="group-dialog__btn is-danger" disabled={busy} onClick={() => void archive()}>归档群聊</button>
         <span className="group-dialog__spacer" />
         <button type="button" className="group-dialog__btn" disabled={busy} onClick={onClose}>取消</button>
@@ -312,7 +338,7 @@ export function GroupSettingsDialog({ group, agents, projects, onClose, onSaved,
   </AppPopover>
 }
 
-export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode = 'mention', groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onOpenTeamAssistant, onClose, onSaved, onSavedAndSync }: {
+export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode = 'mention', groupIsSsh = false, existingAgents, standaloneSessions, editingAgent, editingState = null, cloneFromAgent = null, onCloneRole, onRemoved, onOpenTeamAssistant, onClose, onSaved, onSavedAndSync }: {
   groupId: string
   groupTitle?: string
   groupDispatchMode?: GroupDispatchMode
@@ -323,6 +349,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
   editingState?: GroupAgentRuntimeState | null
   cloneFromAgent?: GroupAgent | null
   onCloneRole?(agent: GroupAgent): void
+  onRemoved?(): void
   onOpenTeamAssistant?(): void
   onClose(): void
   onSaved(): void
@@ -355,6 +382,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
   const [newAccountLabel, setNewAccountLabel] = useState('')
   const [addingAccount, setAddingAccount] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [confirmRemoveAgent, setConfirmRemoveAgent] = useState(false)
   const [error, setError] = useState('')
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [syncRenamedReferences, setSyncRenamedReferences] = useState(true)
@@ -827,9 +855,28 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
           </>
         </SyncOptionCheck>
         {error ? <p className="group-dialog__error" role="alert">{error}</p> : null}
-        <div className="group-dialog__footer">
-          {isEdit && editingAgent && onCloneRole ? <>
-            <button type="button" className="group-dialog__btn" disabled={interactionBusy} onClick={() => onCloneRole(editingAgent)}>复制角色</button>
+        {isEdit && editingAgent && confirmRemoveAgent ? <div className="group-dialog__help-panel" role="alertdialog" aria-label="确认移出群聊">
+          <p><strong>确认将「{editingAgent.name}」移出群聊？</strong></p>
+          <p>将停止该成员在群内的当前派发，并把它移出本群聊。底层会话将恢复回左侧独立单聊列表（保留原对话历史与终端状态）。</p>
+          <div className="group-dialog__footer">
+            <button type="button" className="group-dialog__btn" disabled={interactionBusy} onClick={() => setConfirmRemoveAgent(false)}>取消</button>
+            <button type="button" className="group-dialog__btn is-danger" disabled={interactionBusy} onClick={() => {
+              if (interactionBusy) return
+              setBusy(true)
+              setError('')
+              void window.api.removeGroupAgent(editingAgent.id).then(ok => {
+                if (!ok) throw new Error('成员已不在群聊中或当前无法移出。')
+                setConfirmRemoveAgent(false)
+                ;(onRemoved ?? onClose)()
+              }).catch(cause => {
+                setError(cleanError(cause))
+              }).finally(() => { setBusy(false) })
+            }}>{busy ? '移出中…' : '确认移出'}</button>
+          </div>
+        </div> : <div className="group-dialog__footer">
+          {isEdit && editingAgent ? <>
+            {onCloneRole ? <button type="button" className="group-dialog__btn" disabled={interactionBusy} onClick={() => onCloneRole(editingAgent)}>复制角色</button> : null}
+            <button type="button" className="group-dialog__btn is-danger" disabled={interactionBusy} title="移出群聊并恢复为独立单聊" onClick={() => { setError(''); setConfirmRemoveAgent(true) }}>移出群聊</button>
             <span className="group-dialog__spacer" />
           </> : null}
           <button type="button" className="group-dialog__btn" disabled={interactionBusy} onClick={onClose}>取消</button>
@@ -847,7 +894,7 @@ export function GroupAgentDialog({ groupId, groupTitle = '', groupDispatchMode =
           <button type="submit" className="group-dialog__btn is-primary" disabled={interactionBusy || needsAccountSelection}>
             {busy ? '保存中…' : isEdit ? '保存设定' : '添加到群聊'}
           </button>
-        </div>
+        </div>}
       </form> : <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
         <p className="group-dialog__hint">把现有独立单聊拉入群聊（保留历史、终端与工具状态，支持与本群成员共用同一账号）。</p>
         <div className="group-dialog__existing-list">

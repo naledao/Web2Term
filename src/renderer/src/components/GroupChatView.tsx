@@ -1716,7 +1716,7 @@ export default function GroupChatView({
                 <button type="button" onClick={() => setAgentDialog({ open: true, editing: agent, cloneFrom: null })}>编辑</button>
                 <button type="button" onClick={() => setAgentDialog({ open: true, editing: null, cloneFrom: agent })}>复制</button>
                 {state?.loaded ? <button type="button" onClick={() => void runAction(() => window.api.unloadGroupAgentPages(agent.id))}>释放内存</button> : null}
-                <button type="button" className="is-danger" onClick={() => void runAction(() => window.api.removeGroupAgent(agent.id))}>移出</button>
+                <button type="button" className="is-danger" title="移出群聊并恢复为独立单聊" onClick={() => void runAction(() => window.api.removeGroupAgent(agent.id))}>移出</button>
               </div>
             </section>
           })}
@@ -1736,6 +1736,7 @@ export default function GroupChatView({
       editingState={editingAgent ? stateByAgent.get(editingAgent.id) ?? null : null}
       cloneFromAgent={cloneFromAgent}
       onCloneRole={agent => setAgentDialog({ open: true, editing: null, cloneFrom: agent })}
+      onRemoved={closeAgentDialog}
       onOpenTeamAssistant={agents.length === 0 ? () => {
         closeAgentDialog()
         setTeamAssistantOpen(true)
@@ -1754,6 +1755,11 @@ export default function GroupChatView({
       onClose={() => setSettingsOpen(false)}
       onSaved={() => setSettingsOpen(false)}
       onArchived={() => {
+        clearGroupDraftAndCache(group.id)
+        setSettingsOpen(false)
+        onGroupArchived()
+      }}
+      onDissolved={() => {
         clearGroupDraftAndCache(group.id)
         setSettingsOpen(false)
         onGroupArchived()

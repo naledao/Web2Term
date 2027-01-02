@@ -684,6 +684,40 @@ export class GroupStore {
     }
   }
 
+  /** Dissolves an active group, unlinking all member sessions back to standalone chats and deleting the group shell. */
+  dissolveGroup(id: string, now = Date.now()): { memberSessionIds: string[] } | null {
+    let memberSessionIds: string[] = []
+    let removedPaths: string[] = []
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const group = this.getGroup(id)
+      if (!group || group.archivedAt !== null) {
+        this.db.exec('ROLLBACK')
+        return null
+      }
+      memberSessionIds = (
+        this.db
+          .prepare('SELECT session_id FROM group_agents WHERE group_id = ? ORDER BY sort_order ASC, created_at ASC')
+          .all(id) as unknown as Array<{ session_id: string }>
+      ).map(row => row.session_id)
+      removedPaths = (
+        this.db
+          .prepare('SELECT DISTINCT storage_path FROM group_message_attachments WHERE group_id = ?')
+          .all(id) as unknown as Array<{ storage_path: string }>
+      ).map(row => row.storage_path)
+      const releaseSession = this.db.prepare('UPDATE managed_sessions SET group_id = NULL, updated_at = ? WHERE id = ?')
+      for (const sessionId of memberSessionIds) releaseSession.run(now, sessionId)
+      this.db.prepare('DELETE FROM group_message_attachments WHERE group_id = ?').run(id)
+      this.db.prepare('DELETE FROM agent_groups WHERE id = ?').run(id)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    this.cleanupRemovedStoragePaths(removedPaths)
+    return { memberSessionIds }
+  }
+
   /** Returns member session IDs that must be purged via ConversationStore.purgeArchivedManagedSession. */
   deleteArchivedGroup(id: string): string[] {
     let memberSessionIds: string[] = []

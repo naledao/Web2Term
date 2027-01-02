@@ -94,6 +94,8 @@ export default function WorkspaceApp(): ReactElement {
   const [createGroupProjectId, setCreateGroupProjectId] = useState<string | null | undefined>(undefined)
   const [addAgentGroupId, setAddAgentGroupId] = useState<string | null>(null)
   const [groupQuestionShortcut, setGroupQuestionShortcut] = useState<QuestionShortcut | null>(null)
+  const [pendingExpandSession, setPendingExpandSession] = useState<ManagedSessionSummary | null>(null)
+  const [pendingDissolveGroup, setPendingDissolveGroup] = useState<GroupSummary | null>(null)
   const [pendingArchiveGroup, setPendingArchiveGroup] = useState<GroupSummary | null>(null)
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
   const [projectEditor, setProjectEditor] = useState<{ project: WorkspaceProject | null } | null>(null)
@@ -551,7 +553,7 @@ export default function WorkspaceApp(): ReactElement {
   const workspaceModalOpen = appearanceOpen !== null || transfersOpen || newSessionOpen || web2termDeviceDialogOpen
     || projectEditor !== null || movingSession !== null || releaseNotesOpen || feedbackOpen
     || settingsOpen || loginRequest !== null || logoutRequest !== null || accountMenuOpen
-    || createGroupProjectId !== undefined || pendingArchiveGroup !== null
+    || createGroupProjectId !== undefined || pendingExpandSession !== null || pendingDissolveGroup !== null || pendingArchiveGroup !== null
   const newSessionProject = projects.find(project => project.id === newSessionProjectId)
   const activeGroup = workspace.view === 'group' ? groups.find(item => item.id === workspace.groupId) : undefined
   const visibleGroupSnapshot = groupSnapshot?.group.id === workspace.groupId ? groupSnapshot : null
@@ -660,14 +662,13 @@ export default function WorkspaceApp(): ReactElement {
           onExpandToGroup={item => {
             window.api.setEmbedVisible(false)
             setNavigationError('')
-            void window.api.expandSessionToGroup(item.id).catch(cause => {
-              setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '扩展为群聊失败。')
-            })
+            setPendingExpandSession(item)
           }}
           onNewProject={() => editProject(null)} onEditProject={editProject}
           onRemoveProject={(project, anchor) => { removeProjectTrigger.current = anchor; setNavigationError(''); setPendingProjectDelete(project) }}
           onMoveSession={item => { setNavigationError(''); window.api.setEmbedVisible(false); setMoveTarget(item.projectId ?? ''); setMovingSession(item) }}
           onDeleteSession={(item, anchor) => { deleteSessionTrigger.current = anchor; setPendingDelete(item) }}
+          onDissolveGroup={group => { window.api.setEmbedVisible(false); setNavigationError(''); setPendingDissolveGroup(group) }}
           onArchiveGroup={group => { window.api.setEmbedVisible(false); setPendingArchiveGroup(group) }} />
         <AccountEntry auth={auth} error={authError} container={workspaceRoot} menuOpen={accountMenuOpen}
           onMenuChange={toggleAccountMenu} onRetry={refreshAuth} onLogin={openLogin}
@@ -930,6 +931,40 @@ export default function WorkspaceApp(): ReactElement {
         onClose={() => setCreateGroupProjectId(undefined)}
         onCreated={group => { setCreateGroupProjectId(undefined); void window.api.openGroup(group.id) }}
       /> : null}
+      <ConfirmDialog
+        open={pendingExpandSession !== null}
+        anchor={null}
+        containerRef={navigationRef}
+        title={`将“${pendingExpandSession?.title || '对话'}”扩展为群聊？`}
+        description="该单聊会作为群聊的首位成员并保留原对话历史与终端状态；之后可随时在群聊中将其「移出」或「解散群聊」恢复为独立单聊。"
+        confirmLabel="扩展为群聊"
+        onCancel={() => setPendingExpandSession(null)}
+        onConfirm={() => {
+          const target = pendingExpandSession
+          setPendingExpandSession(null)
+          if (target) void window.api.expandSessionToGroup(target.id).catch(cause => {
+            setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '扩展为群聊失败。')
+          })
+        }}
+      />
+      <ConfirmDialog
+        open={pendingDissolveGroup !== null}
+        anchor={null}
+        containerRef={navigationRef}
+        title={`解散群聊“${pendingDissolveGroup?.title || '群聊'}”？`}
+        description="将停止群内派发并解散此群聊，群内全部成员的底层会话将恢复回左侧独立单聊列表（保留各自对话历史与终端状态，不会被归档）。本群的群聊时间线记录将被清除。"
+        confirmLabel="解散群聊"
+        onCancel={() => setPendingDissolveGroup(null)}
+        onConfirm={() => {
+          const target = pendingDissolveGroup
+          setPendingDissolveGroup(null)
+          if (target) void window.api.dissolveGroup(target.id).then(ok => {
+            if (ok) clearGroupDraftAndCache(target.id)
+          }).catch(cause => {
+            setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '解散群聊失败。')
+          })
+        }}
+      />
       <ConfirmDialog
         open={pendingArchiveGroup !== null}
         anchor={null}

@@ -45,7 +45,7 @@ function Actions({ label, container, children }: {
   </Menu.Root>
 }
 
-export default function WorkspaceNavigation({ sessions, groups = [], projects, activeId, activeGroupId = null, container, creating, newChatButton, status, onNewChat, onNewGroup, onExpandToGroup, onNewProject, onEditProject, onRemoveProject, onMoveSession, onDeleteSession, onArchiveGroup }: {
+export default function WorkspaceNavigation({ sessions, groups = [], projects, activeId, activeGroupId = null, container, creating, newChatButton, status, onNewChat, onNewGroup, onExpandToGroup, onNewProject, onEditProject, onRemoveProject, onMoveSession, onDeleteSession, onDissolveGroup, onArchiveGroup }: {
   sessions: ManagedSessionSummary[]
   groups?: GroupSummary[]
   projects: WorkspaceProject[]
@@ -63,6 +63,7 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
   onRemoveProject(project: WorkspaceProject, anchor: HTMLButtonElement | null): void
   onMoveSession(session: ManagedSessionSummary): void
   onDeleteSession(session: ManagedSessionSummary, anchor: HTMLButtonElement | null): void
+  onDissolveGroup?(group: GroupSummary): void
   onArchiveGroup?(group: GroupSummary): void
 }): ReactElement {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
@@ -190,9 +191,10 @@ export default function WorkspaceNavigation({ sessions, groups = [], projects, a
           : group.pendingRosterChangeCount > 0 ? <span className="workspace-navigation__role-sync is-pending" title={`${group.pendingRosterChangeCount} 项成员或职责变动待同步`} aria-label={`${group.pendingRosterChangeCount} 项职责待同步`}>{group.pendingRosterChangeCount}</span> : null}
         {group.taskRunning ? <span className="workspace-navigation__running" role="img" aria-label="执行中" title="执行中" /> : null}
       </button>
-      {onArchiveGroup ? <Actions label={`${group.title}的操作`} container={container}>
+      {onDissolveGroup || onArchiveGroup ? <Actions label={`${group.title}的操作`} container={container}>
         {() => <>
-          <Menu.Item className="is-danger" onClick={() => onArchiveGroup(group)}>归档群聊…</Menu.Item>
+          {onDissolveGroup ? <Menu.Item onClick={() => onDissolveGroup(group)}>解散群聊…</Menu.Item> : null}
+          {onArchiveGroup ? <Menu.Item className="is-danger" onClick={() => onArchiveGroup(group)}>归档群聊…</Menu.Item> : null}
         </>}
       </Actions> : null}
     </div>

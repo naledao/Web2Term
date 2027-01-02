@@ -2424,6 +2424,17 @@ function registerIpcHandlers(): void {
     broadcastArchivedGroups()
     return archived
   })
+  ipcMain.handle(IpcChannels.groupDissolve, async (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) return false
+    const id = String(groupId)
+    const result = await groupManager.dissolveGroup(id)
+    if (result.ok && currentGroupId === id) {
+      const firstReleased = result.releasedSessionIds.find(sessionId => runtimes.has(sessionId) && !runtimes.get(sessionId)?.getGroupId())
+      if (firstReleased) selectSession(firstReleased)
+      else showWorkspaceManager()
+    }
+    return result.ok
+  })
   ipcMain.handle(IpcChannels.groupsArchivedList, event =>
     fromManager(event) ? groupManager?.listArchivedSummaries() ?? [] : [])
   ipcMain.handle(IpcChannels.groupUnarchive, (event, groupId: string) => {
@@ -2448,7 +2459,13 @@ function registerIpcHandlers(): void {
   })
   ipcMain.handle(IpcChannels.groupAddExistingSession, (event, groupId: string, sessionId: string, options?: { name?: string; color?: string; rolePrompt?: string }) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
-    return groupManager.addExistingSessionToGroup(String(groupId), String(sessionId), options)
+    const targetGroupId = String(groupId)
+    const targetSessionId = String(sessionId)
+    const agent = groupManager.addExistingSessionToGroup(targetGroupId, targetSessionId, options)
+    if (currentGroupId === null && currentSessionId === targetSessionId) {
+      selectGroup(targetGroupId, targetSessionId)
+    }
+    return agent
   })
   ipcMain.handle(IpcChannels.groupAddPlatformAccount, (event, platformId: unknown, label: unknown) => serializeAccountOperation(async () => {
     if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !store || typeof platformId !== 'string' || !supportsPlatformAccounts(platformId)) {

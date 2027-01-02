@@ -3148,3 +3148,134 @@ test('user continuing in original webpage cleanly closes an active interim group
   manager.onAgentReplySettled(a.sessionId, '【任务完成】\n已完成。', turn3, 'done-3', `conv-${a.sessionId}`, { endTask: true, taskCompleted: true })
   assert.equal(manager.getSnapshot(group.id).messages.find(msg => msg.externalReplyId === 'done-3').status, 'done')
 })
+
+test('removeAgent clears residual waiting/round-robin/reply state and allows safely rejoining the group', async t => {
+  const { db, store, manager, runtimes } = createGroupFixture()
+  t.after(() => db.close())
+  const standaloneSends = []
+  const standalone = createFakeRuntime({
+    id: 'sess-standalone-rejoin',
+    title: '独立会话',
+    platformId: 'chatgpt',
+    onSend: async req => { standaloneSends.push(req); return 'ok' }
+  })
+  runtimes.set(standalone.id, standalone)
+  db.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, ?)').run(standalone.id, Date.now())
+
+  const group = manager.createGroup({ title: '移出与重加测试', dispatchMode: 'round_robin' })
+  const a = manager.addExistingSessionToGroup(group.id, standalone.id, { name: '成员A' })
+  const b = manager.addAgent(group.id, { name: '成员B', platformId: 'gemini', accountId: 'default' })
+  assert.equal(standalone.getGroupId(), group.id)
+
+  // Trigger a round-robin send to A and simulate waiting reason on A.
+  manager.sendUserMessage(group.id, { text: '先让成员A处理' })
+  await tick()
+  manager.setCommandWaitingReason(a.sessionId, '等待共享目录命令排队')
+  assert.equal(manager.getSnapshot(group.id).agentStates.find(item => item.agentId === a.id).waitingReason, '等待共享目录命令排队')
+
+  const removed = await manager.removeAgent(a.id)
+  assert.equal(removed, true)
+  assert.equal(standalone.getGroupId(), null)
+  assert.equal(db.prepare('SELECT group_id, archived_at FROM managed_sessions WHERE id = ?').get(standalone.id).group_id, null)
+  assert.equal(db.prepare('SELECT group_id, archived_at FROM managed_sessions WHERE id = ?').get(standalone.id).archived_at, null)
+  assert.equal(manager.onAgentTaskContinued(a.sessionId, '不应再路由到群', 'conv-1', 'user'), undefined)
+
+  // Re-adding the same session to the same group must start with clean state and no residual waiting reason.
+  const rejoined = manager.addExistingSessionToGroup(group.id, standalone.id, { name: '成员A' })
+  assert.equal(standalone.getGroupId(), group.id)
+  const rejoinedState = manager.getSnapshot(group.id).agentStates.find(item => item.agentId === rejoined.id)
+  assert.equal(rejoinedState.waitingReason, '')
+  assert.equal(rejoinedState.taskRunning, false)
+  assert.equal(store.listAgents(group.id).length, 2)
+  assert.ok(b.id)
+  assert.equal(standaloneSends.length, 1)
+})
+
+test('dissolveGroup stops deliveries, releases all member sessions back to standalone without archiving, and deletes the group shell', async t => {
+  const archivedSessions = []
+  const { db, store, manager, runtimes } = createGroupFixture(() => 'ok', {
+    archiveMemberSession: id => { archivedSessions.push(id) }
+  })
+  t.after(() => db.close())
+  const original = createFakeRuntime({ id: 'sess-expand-origin', title: '原单聊', platformId: 'claude' })
+  runtimes.set(original.id, original)
+  db.prepare('INSERT INTO managed_sessions (id, group_id, archived_at, updated_at) VALUES (?, NULL, NULL, ?)').run(original.id, Date.now())
+
+  const group = manager.expandSessionToGroup(original.id, '误点扩展的群聊')
+  const second = manager.addAgent(group.id, { name: '助手二', platformId: 'gemini', accountId: 'default' })
+  assert.equal(original.getGroupId(), group.id)
+
+  manager.sendUserMessage(group.id, { text: '@原单聊 开始检查' })
+  await tick()
+  manager.setCommandWaitingReason(original.id, '等待命令')
+
+  const result = await manager.dissolveGroup(group.id)
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.releasedSessionIds, [original.id, second.sessionId])
+
+  // Group shell is deleted (not archived), member sessions are released back to standalone and NOT archived.
+  assert.equal(store.getGroup(group.id), null)
+  assert.equal(manager.listSummaries().length, 0)
+  assert.equal(manager.listArchivedSummaries().length, 0)
+  assert.equal(archivedSessions.length, 0)
+  assert.equal(original.getGroupId(), null)
+  assert.equal(runtimes.get(second.sessionId).getGroupId(), null)
+  for (const sid of [original.id, second.sessionId]) {
+    const row = db.prepare('SELECT group_id, archived_at FROM managed_sessions WHERE id = ?').get(sid)
+    assert.equal(row.group_id, null)
+    assert.equal(row.archived_at, null)
+  }
+
+  // Released sessions can be expanded or added into a new group cleanly without UNIQUE or residual errors.
+  const group2 = manager.expandSessionToGroup(original.id, '重新建群')
+  assert.equal(original.getGroupId(), group2.id)
+  const rejoinedSecond = manager.addExistingSessionToGroup(group2.id, second.sessionId, { name: '助手二' })
+  assert.equal(runtimes.get(second.sessionId).getGroupId(), group2.id)
+  assert.equal(manager.getSnapshot(group2.id).agentStates.find(item => item.agentId === rejoinedSecond.id).waitingReason, '')
+})
+
+test('SessionRuntime.setGroupId clears group routing state across all platform embeds', () => {
+  const runtimeSource = readFileSync(new URL('../src/main/session-runtime.ts', import.meta.url), 'utf8')
+  const ast = ts.createSourceFile('session-runtime.ts', runtimeSource, ts.ScriptTarget.ES2022, true)
+  const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionRuntime')
+  const members = ['setGroupId', 'interruptGroupTurn', 'clearGroupTask'].map(name =>
+    cls.members.find(node => node.name?.getText(ast) === name).getText(ast)
+  ).join('\n')
+  const Runtime = new Script(compile(`class Actual { ${members} }; Actual`)).runInNewContext({})
+  const entryA = { platform: { id: 'chatgpt' }, groupTimelineReply: { messageId: 'm1', groupId: 'g1' }, groupHandoffReply: 'm2', embed: null }
+  const entryB = { platform: { id: 'gemini' }, groupTimelineReply: { messageId: 'm3', groupId: 'g1' }, groupHandoffReply: 'm4', embed: null }
+  let summaryChanges = 0
+  let stoppedTurns = []
+  let taskClears = 0
+  const runtime = Object.assign(new Runtime(), {
+    _groupId: 'g1',
+    embeds: new Map([['chatgpt', entryA], ['gemini', entryB]]),
+    groupSend: { request: { groupTurnId: 't1' }, entry: entryB },
+    groupTurn: { id: 't1', entry: entryB, conversationId: 'c1' },
+    groupTask: { entry: entryB, conversationId: 'c1', originTurnId: 't1', lastExternalReplyId: null },
+    groupExecutionOwners: new Map([['exec-1', 'owner-1']]),
+    lastGroupPendingQuestionKey: 'q1',
+    activeEmbed: () => entryA,
+    groupPendingQuestionKey: () => '',
+    options: {
+      onSummaryChanged: () => { summaryChanges += 1 },
+      onGroupTurnStopped: id => stoppedTurns.push(id),
+      onGroupTaskCleared: () => { taskClears += 1 }
+    }
+  })
+
+  runtime.setGroupId(null)
+  assert.equal(runtime._groupId, null)
+  assert.equal(runtime.groupSend, null)
+  assert.equal(runtime.groupTurn, null)
+  assert.equal(runtime.groupTask, null)
+  assert.equal(runtime.groupExecutionOwners.size, 0)
+  assert.equal(runtime.lastGroupPendingQuestionKey, '')
+  assert.equal(entryA.groupTimelineReply, undefined)
+  assert.equal(entryA.groupHandoffReply, undefined)
+  assert.equal(entryB.groupTimelineReply, undefined)
+  assert.equal(entryB.groupHandoffReply, undefined)
+  assert.deepEqual(stoppedTurns, ['t1'])
+  assert.equal(taskClears, 1)
+  assert.equal(summaryChanges, 1)
+})

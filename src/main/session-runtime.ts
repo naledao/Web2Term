@@ -7657,7 +7657,17 @@ export class SessionRuntime {
   }
   getGroupId(): string | null { return this._groupId }
   setGroupId(groupId: string | null): void {
-    if (this._groupId !== groupId) this.interruptGroupTurn(this.activeEmbed())
+    if (this._groupId !== groupId) {
+      this.groupSend = null
+      this.groupExecutionOwners.clear()
+      for (const entry of this.embeds.values()) {
+        entry.groupTimelineReply = undefined
+        entry.groupHandoffReply = undefined
+        this.interruptGroupTurn(entry)
+      }
+      this.clearGroupTask()
+      this.groupTurn = null
+    }
     this._groupId = groupId
     this.lastGroupPendingQuestionKey = groupId
       ? this.groupPendingQuestionKey(this.activeEmbed().embed?.getInterceptorStatus().pendingQuestion ?? null)

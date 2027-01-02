@@ -367,6 +367,7 @@ export const IpcChannels = {
   groupUpdate: 'group:update',
   groupReset: 'group:reset',
   groupArchive: 'group:archive',
+  groupDissolve: 'group:dissolve',
   groupsArchivedList: 'groups:archived-list',
   groupsArchivedChanged: 'groups:archived-changed',
   groupUnarchive: 'group:unarchive',
@@ -3548,6 +3549,7 @@ export interface AppApi {
   updateGroup(groupId: string, patch: import('./group-chat').UpdateGroupDraft): Promise<import('./group-chat').AgentGroup>
   resetGroup(groupId: string): Promise<boolean>
   archiveGroup(groupId: string): Promise<boolean>
+  dissolveGroup(groupId: string): Promise<boolean>
   listArchivedGroups(): Promise<import('./group-chat').ArchivedGroupSummary[]>
   onArchivedGroupsChanged(listener: (items: import('./group-chat').ArchivedGroupSummary[]) => void): () => void
   unarchiveGroup(groupId: string): Promise<boolean>
