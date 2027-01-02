@@ -2008,6 +2008,7 @@ function openCommunityChatWindow(): void {
     if (communityChatWindow.isMinimized()) communityChatWindow.restore()
     communityChatWindow.show()
     communityChatWindow.focus()
+    communityChatWindow.webContents.send(IpcChannels.communityChatEvent, { type: 'window.activated' })
     return
   }
   const theme = settings.theme === 'dark' ? 'dark' : 'light'

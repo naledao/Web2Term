@@ -268,6 +268,48 @@ html, body, #root {
   color: var(--muted);
 }
 
+.cchat__profile-id-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+}
+
+.cchat__profile-id-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 12px;
+  user-select: text;
+}
+
+.cchat__profile-copy-btn {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.cchat__profile-copy-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.cchat__profile-copy-btn--copied {
+  color: var(--ok);
+  border-color: var(--ok-border);
+}
+
 .cchat__profile-error {
   margin: 0;
   font-size: var(--small);
@@ -349,7 +391,12 @@ html, body, #root {
 .cchat__list {
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 14px 18px 18px;
+}
+
+.cchat__list-content {
+  min-height: 100%;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -447,11 +494,13 @@ html, body, #root {
 
 .cchat__meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: 11px;
   color: var(--muted);
   padding: 0 2px;
+  max-width: 100%;
 }
 
 .cchat__row--self .cchat__meta {
@@ -465,6 +514,36 @@ html, body, #root {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.cchat__sender-id {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--quiet);
+  color: var(--muted);
+  font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 17px;
+  transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+.cchat__sender-id:hover {
+  color: var(--text);
+  border-color: var(--line);
+  background: var(--soft);
+}
+
+.cchat__sender-id:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.cchat__sender-id--copied {
+  color: var(--ok);
+  border-color: var(--ok-border);
+  background: var(--panel);
 }
 
 .cchat__bubble {
@@ -622,13 +701,73 @@ html, body, #root {
 
 /* Composer */
 .cchat__composer {
+  position: relative;
   flex: none;
   border-top: 1px solid var(--line);
   background: var(--soft);
-  padding: 10px 16px 14px;
+  padding: 12px 16px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.cchat__composer-resizer {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  right: 0;
+  height: 11px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.cchat__composer-resizer::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 5px;
+  height: 2px;
+  background: transparent;
+  transition: background-color 0.14s ease;
+}
+
+.cchat__composer-resizer::after {
+  content: '';
+  position: relative;
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 32%, transparent);
+  transition: background-color 0.14s ease, width 0.14s ease;
+}
+
+.cchat__composer-resizer:hover::before,
+.cchat__composer-resizer:focus-visible::before,
+.cchat--resizing-composer .cchat__composer-resizer::before {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.cchat__composer-resizer:hover::after,
+.cchat__composer-resizer:focus-visible::after,
+.cchat--resizing-composer .cchat__composer-resizer::after {
+  width: 48px;
+  background: var(--accent);
+}
+
+.cchat__composer-resizer:focus-visible {
+  outline: none;
+}
+
+.cchat--resizing-composer,
+.cchat--resizing-composer * {
+  cursor: ns-resize !important;
+  user-select: none !important;
 }
 
 .cchat__reply-bar {
@@ -898,8 +1037,9 @@ html, body, #root {
   flex: 1;
   min-width: 0;
   min-height: 42px;
-  max-height: 150px;
   resize: none;
+  overflow-y: hidden;
+  scrollbar-width: thin;
   padding: 9px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ChangeEvent, ClipboardEvent, CSSProperties, DragEvent, JSX, KeyboardEvent, MouseEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import type { ChangeEvent, ClipboardEvent, CSSProperties, DragEvent, JSX, KeyboardEvent, MouseEvent, PointerEvent } from 'react'
 import type { WindowAppearance } from '@shared/appearance'
 import {
   COMMUNITY_CHAT_MAX_ATTACHMENTS,
@@ -18,7 +18,16 @@ import WorkspaceIcon from '../WorkspaceIcon'
 import BackendLoginForm from '../BackendLoginForm'
 import { useBackendAccount } from '../account/useBackendAccount'
 import EmojiPicker from './EmojiPicker'
+import {
+  COMPOSER_AUTO_MAX_HEIGHT,
+  COMPOSER_MIN_HEIGHT,
+  clampManualComposerHeight,
+  computeComposerMaxHeight,
+  resolveComposerHeight,
+  shouldResetManualComposerHeight
+} from './composerResize'
 import { applyModeration } from './messageModeration'
+import { formatShortUserId } from './userId'
 import './CommunityChatApp.css'
 
 const PAGE_LIMIT = 50
@@ -155,6 +164,11 @@ export default function CommunityChatApp({
   const [reply, setReply] = useState<{ id: number; nickname: string } | null>(null)
   const replyTarget = reply && messages.find(item => item.id === reply.id)
   const [sending, setSending] = useState(false)
+  const [manualComposerHeight, setManualComposerHeight] = useState<number | null>(null)
+  const [composerResizing, setComposerResizing] = useState(false)
+  const [composerHeightDisplay, setComposerHeightDisplay] = useState(COMPOSER_MIN_HEIGHT)
+  const [composerMaxHeight, setComposerMaxHeight] = useState(COMPOSER_AUTO_MAX_HEIGHT)
+  const composerInputId = useId()
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const menuMessage = contextMenu && messages.find(item => item.id === contextMenu.messageId)
@@ -172,15 +186,25 @@ export default function CommunityChatApp({
   const [profileNotice, setProfileNotice] = useState('')
   const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null)
   const [jumpingMessageId, setJumpingMessageId] = useState<number | null>(null)
+  const [copiedIdKey, setCopiedIdKey] = useState<string | null>(null)
 
   const chatRef = useRef<HTMLDivElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const listContentRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const avatarInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const manualComposerHeightRef = useRef<number | null>(null)
+  const composerDragRef = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(null)
   const pendingScrollAdjustRef = useRef<{ prevHeight: number; prevTop: number } | null>(null)
   const shouldScrollToBottomRef = useRef(false)
+  const stickToBottomRef = useRef(true)
+  const expectedScrollTopRef = useRef<number | null>(null)
+  const smoothScrollTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const copiedIdTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastSyncAtRef = useRef(0)
   const messagesRef = useRef<CommunityChatMessage[]>([])
   const hasMoreRef = useRef(false)
@@ -192,6 +216,7 @@ export default function CommunityChatApp({
   hasMoreRef.current = hasMore
   nextBeforeIdRef.current = nextBeforeId
   stagedFilesRef.current = stagedFiles
+  manualComposerHeightRef.current = manualComposerHeight
 
   const signedIn = auth?.status === 'signed-in' && !forceLogin
   const currentUser = signedIn ? auth.user : null
@@ -204,12 +229,39 @@ export default function CommunityChatApp({
     return el.scrollHeight - el.scrollTop - el.clientHeight < 96
   }, [])
 
+  const clearSmoothScroll = useCallback((): void => {
+    if (smoothScrollTimerRef.current !== undefined) {
+      clearTimeout(smoothScrollTimerRef.current)
+      smoothScrollTimerRef.current = undefined
+    }
+  }, [])
+
+  const pinToBottom = useCallback((): void => {
+    const el = listRef.current
+    if (!el) return
+    clearSmoothScroll()
+    el.scrollTop = el.scrollHeight
+    expectedScrollTopRef.current = el.scrollTop
+    setUnreadBelow(0)
+  }, [clearSmoothScroll])
+
   const scrollToBottom = useCallback((smooth = false): void => {
     const el = listRef.current
     if (!el) return
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
-    setUnreadBelow(0)
-  }, [])
+    stickToBottomRef.current = true
+    if (smooth) {
+      clearSmoothScroll()
+      expectedScrollTopRef.current = null
+      smoothScrollTimerRef.current = setTimeout(() => {
+        smoothScrollTimerRef.current = undefined
+        if (stickToBottomRef.current) pinToBottom()
+      }, 800)
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+      setUnreadBelow(0)
+      return
+    }
+    pinToBottom()
+  }, [clearSmoothScroll, pinToBottom])
 
   const markLatestRead = useCallback((list: CommunityChatMessage[]): void => {
     const latest = list[list.length - 1]
@@ -251,6 +303,7 @@ export default function CommunityChatApp({
       setHasMore(pageRes.value.hasMore)
       setNextBeforeId(pageRes.value.nextBeforeId)
       setUnreadBelow(0)
+      stickToBottomRef.current = true
       shouldScrollToBottomRef.current = true
       markLatestRead(pageRes.value.items)
     } catch {
@@ -308,10 +361,11 @@ export default function CommunityChatApp({
       void loadInitial()
       return
     }
-    const nearBottom = isNearBottom()
+    const stick = stickToBottomRef.current || isNearBottom()
     setMessages(prev => applyModeration(mergeMessages(prev, res.value.items), res.value))
     if (res.value.items.length > 0) {
-      if (nearBottom) {
+      if (stick) {
+        stickToBottomRef.current = true
         shouldScrollToBottomRef.current = true
         markLatestRead(res.value.items)
       } else {
@@ -360,10 +414,11 @@ export default function CommunityChatApp({
           setOnlineUsers(event.onlineUsers)
           break
         case 'message.created': {
-          const nearBottom = isNearBottom()
+          const stick = stickToBottomRef.current || isNearBottom()
           const fromSelf = event.message.sender.publicId === currentUser?.publicId
           setMessages(prev => mergeMessages(prev, [event.message]))
-          if (nearBottom || fromSelf) {
+          if (stick || fromSelf) {
+            stickToBottomRef.current = true
             shouldScrollToBottomRef.current = true
             if (document.hasFocus()) {
               void window.api.markCommunityChatRead(event.message.id)
@@ -418,19 +473,44 @@ export default function CommunityChatApp({
           setOnlineUsers(event.badge.onlineUsers)
           setConnectionStatus(event.badge.connectionStatus)
           break
+        case 'window.activated':
+          stickToBottomRef.current = true
+          pinToBottom()
+          markLatestRead(messagesRef.current)
+          break
       }
     })
-  }, [signedIn, currentUser?.publicId, handleAuthFailure, isNearBottom, syncAfterReconnect])
+  }, [signedIn, currentUser?.publicId, handleAuthFailure, isNearBottom, markLatestRead, pinToBottom, syncAfterReconnect])
 
   // Mark messages read when focusing the chat window.
   useEffect(() => {
     if (!signedIn) return
     const onFocus = (): void => {
-      if (isNearBottom()) markLatestRead(messagesRef.current)
+      if (stickToBottomRef.current) {
+        pinToBottom()
+        markLatestRead(messagesRef.current)
+      } else if (isNearBottom()) {
+        markLatestRead(messagesRef.current)
+      }
     }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [signedIn, isNearBottom, markLatestRead])
+  }, [signedIn, isNearBottom, markLatestRead, pinToBottom])
+
+  // Keep pinned to bottom when async images, fonts, or window geometry change list height.
+  useEffect(() => {
+    if (!signedIn) return
+    const viewport = listRef.current
+    const content = listContentRef.current
+    if (!viewport || !content) return
+    const observer = new ResizeObserver(() => {
+      if (pendingScrollAdjustRef.current || smoothScrollTimerRef.current !== undefined) return
+      if (stickToBottomRef.current) pinToBottom()
+    })
+    observer.observe(viewport)
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [signedIn, pinToBottom])
 
   // Keep scroll anchored when prepending older messages or stick to bottom for new ones.
   useLayoutEffect(() => {
@@ -440,13 +520,14 @@ export default function CommunityChatApp({
       const { prevHeight, prevTop } = pendingScrollAdjustRef.current
       pendingScrollAdjustRef.current = null
       el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+      expectedScrollTopRef.current = el.scrollTop
       return
     }
     if (shouldScrollToBottomRef.current) {
       shouldScrollToBottomRef.current = false
-      el.scrollTop = el.scrollHeight
+      pinToBottom()
     }
-  }, [messages])
+  }, [messages, pinToBottom])
 
   // Close context menu or preview on Escape / outside click.
   useEffect(() => {
@@ -466,21 +547,26 @@ export default function CommunityChatApp({
     }
   }, [contextMenu, previewImage])
 
-  // Clean up object URLs and highlight timer on unmount.
+  // Clean up object URLs and timers on unmount.
   useEffect(() => {
     return () => {
       clearTimeout(highlightTimerRef.current)
+      clearTimeout(copiedIdTimerRef.current)
+      clearSmoothScroll()
       for (const item of stagedFilesRef.current) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
       }
     }
-  }, [])
+  }, [clearSmoothScroll])
 
   const scrollAndHighlightMessage = useCallback((messageId: number): boolean => {
     const container = listRef.current
     if (!container) return false
     const target = container.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
     if (!target) return false
+    clearSmoothScroll()
+    stickToBottomRef.current = false
+    expectedScrollTopRef.current = null
     target.scrollIntoView({ behavior: 'smooth', block: 'center' })
     clearTimeout(highlightTimerRef.current)
     setHighlightedMessageId(null)
@@ -552,10 +638,25 @@ export default function CommunityChatApp({
     const el = listRef.current
     if (!el) return
     if (contextMenu) setContextMenu(null)
+    if (expectedScrollTopRef.current !== null && Math.abs(el.scrollTop - expectedScrollTopRef.current) < 2) {
+      return
+    }
+    expectedScrollTopRef.current = null
+    const near = isNearBottom()
+    if (smoothScrollTimerRef.current !== undefined) {
+      if (near) {
+        clearSmoothScroll()
+        stickToBottomRef.current = true
+        setUnreadBelow(0)
+        markLatestRead(messagesRef.current)
+      }
+      return
+    }
+    stickToBottomRef.current = near
     if (el.scrollTop < 100 && hasMore && !loadingOlder) {
       void loadOlder()
     }
-    if (isNearBottom()) {
+    if (near) {
       setUnreadBelow(0)
       markLatestRead(messagesRef.current)
     }
@@ -742,6 +843,7 @@ export default function CommunityChatApp({
       }
       setStagedFiles([])
       setMessages(prev => mergeMessages(prev, [sendRes.value]))
+      stickToBottomRef.current = true
       shouldScrollToBottomRef.current = true
       textareaRef.current?.focus()
     } catch {
@@ -767,6 +869,131 @@ export default function CommunityChatApp({
       event.preventDefault()
       void handleSend()
     }
+  }
+
+  const getMaxComposerHeight = useCallback((): number => {
+    const chatEl = chatRef.current
+    if (!chatEl) return COMPOSER_AUTO_MAX_HEIGHT
+    const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 0
+    const composerEl = composerRef.current
+    const textareaEl = textareaRef.current
+    const composerChromeHeight =
+      composerEl && textareaEl
+        ? Math.max(0, composerEl.getBoundingClientRect().height - textareaEl.getBoundingClientRect().height)
+        : 0
+    return computeComposerMaxHeight({
+      chatHeight: chatEl.clientHeight,
+      headerHeight,
+      composerChromeHeight
+    })
+  }, [])
+
+  const measureTextareaContentHeight = (el: HTMLTextAreaElement): number => {
+    const prevHeight = el.style.height
+    const prevOverflowY = el.style.overflowY
+    const prevScrollTop = el.scrollTop
+    el.style.overflowY = 'hidden'
+    el.style.height = '0px'
+    const borderHeight = Math.max(0, el.offsetHeight - el.clientHeight)
+    const contentHeight = Math.ceil(el.scrollHeight + borderHeight)
+    el.style.height = prevHeight
+    el.style.overflowY = prevOverflowY
+    el.scrollTop = prevScrollTop
+    return contentHeight
+  }
+
+  const syncTextareaHeight = useCallback((): void => {
+    const el = textareaRef.current
+    if (!el) return
+    const maxHeight = getMaxComposerHeight()
+    const prevScrollTop = el.scrollTop
+    el.style.overflowY = 'hidden'
+    el.style.height = '0px'
+    const borderHeight = Math.max(0, el.offsetHeight - el.clientHeight)
+    const contentHeight = Math.ceil(el.scrollHeight + borderHeight)
+    const resolved = resolveComposerHeight({
+      contentHeight,
+      manualHeight: manualComposerHeightRef.current,
+      maxHeight
+    })
+    el.style.height = `${resolved.height}px`
+    el.style.overflowY = resolved.scrollable ? 'auto' : 'hidden'
+    if (resolved.scrollable) el.scrollTop = prevScrollTop
+    setComposerMaxHeight(prev => (prev === maxHeight ? prev : maxHeight))
+    setComposerHeightDisplay(prev => (prev === resolved.height ? prev : resolved.height))
+  }, [getMaxComposerHeight])
+
+  useLayoutEffect(() => {
+    if (!signedIn) return
+    syncTextareaHeight()
+  }, [signedIn, draft, manualComposerHeight, appearance.largeText, Boolean(reply), stagedFiles.length, syncTextareaHeight])
+
+  useEffect(() => {
+    if (!signedIn) return
+    const chatEl = chatRef.current
+    if (!chatEl) return
+    const observer = new ResizeObserver(() => {
+      syncTextareaHeight()
+    })
+    observer.observe(chatEl)
+    return () => observer.disconnect()
+  }, [signedIn, syncTextareaHeight])
+
+  const startComposerResize = (event: PointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const startHeight = textareaRef.current?.getBoundingClientRect().height ?? composerHeightDisplay
+    composerDragRef.current = { pointerId: event.pointerId, startY: event.clientY, startHeight }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setComposerResizing(true)
+  }
+
+  const moveComposerResize = (event: PointerEvent<HTMLDivElement>): void => {
+    const drag = composerDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const next = clampManualComposerHeight(drag.startHeight + (drag.startY - event.clientY), getMaxComposerHeight())
+    manualComposerHeightRef.current = next
+    setManualComposerHeight(next)
+  }
+
+  const finishComposerResize = (event: PointerEvent<HTMLDivElement>): void => {
+    if (composerDragRef.current?.pointerId !== event.pointerId) return
+    composerDragRef.current = null
+    setComposerResizing(false)
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    const textarea = textareaRef.current
+    if (textarea && shouldResetManualComposerHeight(manualComposerHeightRef.current, measureTextareaContentHeight(textarea))) {
+      manualComposerHeightRef.current = null
+      setManualComposerHeight(null)
+    }
+  }
+
+  const resetComposerHeight = (): void => {
+    manualComposerHeightRef.current = null
+    setManualComposerHeight(null)
+  }
+
+  const resizeComposerWithKeyboard = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const maxHeight = getMaxComposerHeight()
+    const step = event.shiftKey ? 48 : 20
+    const current = textareaRef.current?.getBoundingClientRect().height ?? composerHeightDisplay
+    let next: number | null
+    if (event.key === 'ArrowUp') next = clampManualComposerHeight(current + step, maxHeight)
+    else if (event.key === 'ArrowDown') next = clampManualComposerHeight(current - step, maxHeight)
+    else if (event.key === 'Home') next = COMPOSER_MIN_HEIGHT
+    else if (event.key === 'End') next = maxHeight
+    else if (event.key === 'Enter' || event.key === 'Backspace' || event.key === '0') next = null
+    else return
+    event.preventDefault()
+    event.stopPropagation()
+    const textarea = textareaRef.current
+    if (next !== null && textarea && shouldResetManualComposerHeight(next, measureTextareaContentHeight(textarea))) {
+      next = null
+    }
+    manualComposerHeightRef.current = next
+    setManualComposerHeight(next)
   }
 
   const handleMessageContextMenu = (event: MouseEvent<HTMLElement>, message: CommunityChatMessage): void => {
@@ -822,6 +1049,20 @@ export default function CommunityChatApp({
     setProfileNotice('')
     setProfileOpen(true)
   }
+
+  const copyUserId = useCallback(async (publicId: string, key: string): Promise<void> => {
+    if (!publicId) return
+    try {
+      await navigator.clipboard.writeText(publicId)
+      setCopiedIdKey(key)
+      clearTimeout(copiedIdTimerRef.current)
+      copiedIdTimerRef.current = setTimeout(() => {
+        setCopiedIdKey(curr => (curr === key ? null : curr))
+      }, 1500)
+    } catch {
+      setError('复制用户 ID 失败，请重试。')
+    }
+  }, [])
 
   const handleSaveProfileNickname = async (): Promise<void> => {
     if (!currentUser || profileBusy) return
@@ -903,13 +1144,13 @@ export default function CommunityChatApp({
   return (
     <div
       ref={chatRef}
-      className="cchat"
+      className={composerResizing ? 'cchat cchat--resizing-composer' : 'cchat'}
       data-theme={theme}
       data-palette={appearance.palette}
       data-large-text={appearance.largeText || undefined}
       style={{ '--workbench-transparency': `${appearance.transparency}%` } as CSSProperties}
     >
-      <header className="cchat__header">
+      <header ref={headerRef} className="cchat__header">
         <div className="cchat__title-group">
           <span className="cchat__title-icon" aria-hidden="true">
             <WorkspaceIcon name="Users" size={18} />
@@ -994,7 +1235,15 @@ export default function CommunityChatApp({
               </div>
             ) : null}
 
-            <div className="cchat__list" ref={listRef} onScroll={handleListScroll}>
+            <div
+              className="cchat__list"
+              ref={listRef}
+              onScroll={handleListScroll}
+              onWheel={clearSmoothScroll}
+              onPointerDown={clearSmoothScroll}
+              onTouchStart={clearSmoothScroll}
+            >
+              <div className="cchat__list-content" ref={listContentRef}>
               {hasMore ? (
                 <div className="cchat__history-bar">
                   <button
@@ -1020,6 +1269,9 @@ export default function CommunityChatApp({
                 messages.map(msg => {
                   const isSelf = msg.sender.publicId === currentUser?.publicId
                   const senderIsAdmin = msg.sender.role === 'ADMIN'
+                  const shortUserId = formatShortUserId(msg.sender.publicId)
+                  const copyKey = `msg-${msg.id}`
+                  const idCopied = copiedIdKey === copyKey
                   return (
                     <div
                       key={msg.id}
@@ -1034,6 +1286,17 @@ export default function CommunityChatApp({
                       <div className="cchat__msg-col">
                         <div className="cchat__meta">
                           <span className="cchat__sender" title={msg.sender.nickname}>{msg.sender.nickname}</span>
+                          {shortUserId ? (
+                            <button
+                              type="button"
+                              className={`cchat__sender-id${idCopied ? ' cchat__sender-id--copied' : ''}`}
+                              title={idCopied ? '已复制完整用户 ID' : `用户 ID：${msg.sender.publicId}（点击复制）`}
+                              aria-label={`复制用户 ID ${msg.sender.publicId}`}
+                              onClick={() => void copyUserId(msg.sender.publicId, copyKey)}
+                            >
+                              {idCopied ? '已复制' : shortUserId}
+                            </button>
+                          ) : null}
                           {senderIsAdmin ? <span className="cchat__admin-badge">管理员</span> : null}
                           <time dateTime={new Date(msg.createdAt).toISOString()}>{formatTime(msg.createdAt)}</time>
                         </div>
@@ -1076,7 +1339,7 @@ export default function CommunityChatApp({
                                         title={`点击查看大图：${att.name}`}
                                         onClick={() => setPreviewImage({ url: att.url, name: att.name })}
                                       >
-                                        <img src={att.url} alt={att.name} loading="lazy" />
+                                        <img src={att.url} alt={att.name} />
                                       </button>
                                     ) : (
                                       <a
@@ -1103,6 +1366,7 @@ export default function CommunityChatApp({
                   )
                 })
               )}
+              </div>
             </div>
 
             {unreadBelow > 0 ? (
@@ -1120,10 +1384,30 @@ export default function CommunityChatApp({
           </div>
 
           <div
+            ref={composerRef}
             className="cchat__composer"
             onDragOver={event => event.preventDefault()}
             onDrop={handleDrop}
           >
+            <div
+              className="cchat__composer-resizer"
+              role="separator"
+              tabIndex={0}
+              aria-orientation="horizontal"
+              aria-label="调整输入框高度"
+              aria-controls={composerInputId}
+              aria-valuemin={COMPOSER_MIN_HEIGHT}
+              aria-valuemax={composerMaxHeight}
+              aria-valuenow={composerHeightDisplay}
+              title="上下拖动调整输入框高度，双击恢复自动高度"
+              onPointerDown={startComposerResize}
+              onPointerMove={moveComposerResize}
+              onPointerUp={finishComposerResize}
+              onPointerCancel={finishComposerResize}
+              onLostPointerCapture={finishComposerResize}
+              onDoubleClick={resetComposerHeight}
+              onKeyDown={resizeComposerWithKeyboard}
+            />
             {reply ? (
               <div className="cchat__reply-bar">
                 <span>
@@ -1224,6 +1508,7 @@ export default function CommunityChatApp({
                 onPick={insertEmoji}
               />
               <textarea
+                id={composerInputId}
                 ref={textareaRef}
                 className="cchat__textarea"
                 rows={1}
@@ -1403,6 +1688,23 @@ export default function CommunityChatApp({
                 <small>支持 PNG、JPG、WebP、GIF，不超过 5MB</small>
               </div>
             </div>
+            {currentUser.publicId ? (
+              <div className="cchat__profile-field">
+                <span>用户 ID</span>
+                <div className="cchat__profile-id-row">
+                  <code className="cchat__profile-id-value" title={currentUser.publicId}>
+                    {currentUser.publicId}
+                  </code>
+                  <button
+                    type="button"
+                    className={`cchat__profile-copy-btn${copiedIdKey === 'profile' ? ' cchat__profile-copy-btn--copied' : ''}`}
+                    onClick={() => void copyUserId(currentUser.publicId, 'profile')}
+                  >
+                    {copiedIdKey === 'profile' ? '已复制' : '复制'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
             <label className="cchat__profile-field">
               <span>昵称（1～32 字）</span>
               <input

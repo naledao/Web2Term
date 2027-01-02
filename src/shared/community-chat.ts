@@ -128,6 +128,7 @@ export type CommunityChatPushEvent =
   | { type: 'upload.progress'; uploadIds: string[]; loaded: number; total: number; percent: number; phase: 'uploading' | 'processing' }
   | { type: 'resync.needed'; reason: 'reconnected' }
   | { type: 'badge.updated'; badge: CommunityChatBadgeState }
+  | { type: 'window.activated' }
 
 export type CommunityChatResult<T> =
   | { ok: true; value: T }
