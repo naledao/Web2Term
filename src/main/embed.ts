@@ -1810,7 +1810,7 @@ export class ChatGptEmbed {
 
   backgroundThrottleBlockReason(contents: Electron.WebContents): string | null {
     const view = this.view
-    if (this.platform.id !== 'chatgpt' || view?.webContents !== contents) return 'view-replaced'
+    if (!view || view.webContents !== contents) return 'view-replaced'
     if (contents.isDestroyed() || contents.isCrashed()) return 'view-closed'
     if (this.visible || view.getVisible()) return 'view-visible'
     if (this.botCheckSince !== null) return 'bot-check'

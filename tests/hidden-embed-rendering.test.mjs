@@ -334,3 +334,86 @@ test('a background page starts with a hidden nonzero viewport before the first s
   f.runtime.loadEmbed('deepseek')
   assert.deepEqual(f.loads, [{ url: 'https://chat.deepseek.com/', visible: false, viewport: { width: 1440, height: 900 } }])
 })
+
+test('idle background throttling covers all non-ChatGPT platforms, hidden sibling views, and respects group turns', async () => {
+  const makeEntry = (platformId, conversationId) => {
+    const f = fixture()
+    Object.assign(f.embed, {
+      platform: { id: platformId },
+      firstLoadDone: true,
+      botCheckSince: null,
+      contents: () => f.contents,
+      getInterceptorStatus: () => ({ installed: true, pendingQuestion: null, taskStartedAt: null, taskFinishedAt: null }),
+      readBackgroundIdle: async () => true
+    })
+    f.embed.applyBounds()
+    return { ...f, entry: { platform: { id: platformId }, embed: f.embed, conversationId } }
+  }
+
+  const chatgpt = makeEntry('chatgpt', 'conv-gpt')
+  const gemini = makeEntry('gemini', 'conv-gem')
+  const claude = makeEntry('claude', 'conv-cld')
+  const deepseek = makeEntry('deepseek', 'conv-ds')
+  const aistudio = makeEntry('aistudio', 'conv-ais')
+
+  const exports = {}, timers = new Set()
+  new Script(throttleRuntimeCode).runInNewContext({
+    exports,
+    setTimeout(run) {
+      const timer = { run, unref() {} }
+      timers.add(timer)
+      return timer
+    },
+    clearTimeout(timer) { timers.delete(timer) }
+  })
+  const runtime = Object.assign(new exports.Runtime(), {
+    active: true,
+    activePlatformId: 'chatgpt',
+    disposed: false,
+    compactions: new Map(),
+    embeds: new Map([
+      ['chatgpt', chatgpt.entry],
+      ['gemini', gemini.entry],
+      ['claude', claude.entry],
+      ['deepseek', deepseek.entry],
+      ['aistudio', aistudio.entry]
+    ]),
+    taskCoordinator: { current: () => null },
+    aiOutboundQueue: { state: () => ({ pending: 0 }) },
+    hasActiveRuntimeWork: () => false,
+    backgroundTasks: { getState: () => ({ tasks: [] }) },
+    groupSend: null,
+    groupTurn: null,
+    groupTask: null
+  })
+
+  // While workspace is active on ChatGPT, hidden sibling platforms enter idle throttling; ChatGPT stays unthrottled.
+  runtime.updateChatGptBackgroundRendering()
+  assert.equal(timers.size, 4)
+  for (const timer of [...timers]) { timers.delete(timer); await timer.run() }
+  assert.equal(chatgpt.embed.isIdleBackgroundThrottled(), false)
+  assert.equal(gemini.embed.isIdleBackgroundThrottled(), true)
+  assert.equal(claude.embed.isIdleBackgroundThrottled(), true)
+  assert.equal(deepseek.embed.isIdleBackgroundThrottled(), true)
+  assert.equal(aistudio.embed.isIdleBackgroundThrottled(), true)
+
+  // Switching active platform to Gemini immediately wakes Gemini and schedules throttling on ChatGPT.
+  runtime.activePlatformId = 'gemini'
+  runtime.updateChatGptBackgroundRendering()
+  assert.equal(gemini.embed.isIdleBackgroundThrottled(), false)
+  assert.equal(timers.size, 1)
+  for (const timer of [...timers]) { timers.delete(timer); await timer.run() }
+  assert.equal(chatgpt.embed.isIdleBackgroundThrottled(), true)
+
+  // Inactive workspace throttles Gemini too, unless a group turn/task owns it.
+  runtime.active = false
+  runtime.groupTurn = { id: 'turn-1', entry: gemini.entry, conversationId: 'conv-gem' }
+  runtime.updateChatGptBackgroundRendering()
+  for (const timer of [...timers]) { timers.delete(timer); await timer.run() }
+  assert.equal(gemini.embed.isIdleBackgroundThrottled(), false)
+
+  runtime.groupTurn = null
+  runtime.updateChatGptBackgroundRendering()
+  for (const timer of [...timers]) { timers.delete(timer); await timer.run() }
+  assert.equal(gemini.embed.isIdleBackgroundThrottled(), true)
+})
