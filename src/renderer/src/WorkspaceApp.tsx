@@ -5,6 +5,7 @@ import { clearImportedDrafts, noteDrafts } from './note-drafts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
+import type { CommunityChatBadgeState } from '../../shared/community-chat'
 import type { GroupSnapshot, GroupSummary } from '../../shared/group-chat'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import WorkspaceProjectDialog from './components/WorkspaceProjectDialog'
@@ -118,7 +119,16 @@ export default function WorkspaceApp(): ReactElement {
   const appVersion = appInfo?.version ?? ''
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [chatBadge, setChatBadge] = useState<CommunityChatBadgeState>({ unreadCount: 0, onlineUsers: 0, connectionStatus: 'disconnected' })
   const { auth, error: authError, refresh: refreshAuth } = useBackendAccount()
+  useEffect(() => {
+    let alive = true
+    void window.api.getCommunityChatBadge().then(state => { if (alive) setChatBadge(state) }).catch(() => undefined)
+    const unsubscribe = window.api.onCommunityChatEvent(event => {
+      if (event.type === 'badge.updated') setChatBadge(event.badge)
+    })
+    return () => { alive = false; unsubscribe() }
+  }, [])
   const isAdmin = auth?.status === 'signed-in' && auth.user?.role === 'ADMIN'
   const [adminOpening, setAdminOpening] = useState(false)
   const openAdmin = async (): Promise<void> => {
@@ -138,7 +148,7 @@ export default function WorkspaceApp(): ReactElement {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [loginRequest, setLoginRequest] = useState<{ origin: LoginOrigin; trigger: HTMLElement | null; email?: string } | null>(null)
   const [logoutRequest, setLogoutRequest] = useState<{ origin: 'workspace' | 'settings'; trigger: HTMLElement | null } | null>(null)
-  const theme = settings?.theme ?? 'light'
+  const theme = settings?.theme ?? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
   useEffect(() => window.api.onTerminalNotesAccountChanged(clearImportedDrafts), [])
   const appearance = settings?.appearance ?? DEFAULT_APPEARANCE
   const transparency = transparencyPreview ?? appearance.transparency
@@ -179,6 +189,17 @@ export default function WorkspaceApp(): ReactElement {
     runSettingsUpdate(() => window.api.updateSettings(patch)), [runSettingsUpdate])
   useEffect(refreshSettings, [refreshSettings, auth?.status, auth?.backendUrl, auth?.expiresAt])
   useEffect(() => window.api.onAppearanceChanged(refreshSettings), [refreshSettings])
+  // The native window can be ready while the JS bundle or initial IPC reads
+  // are still pending. Give the committed workspace a paint before revealing it.
+  const workspaceReady = (workspace !== INITIAL_WORKSPACE || !!navigationError) && (!!settings || !!settingsError)
+  useEffect(() => {
+    if (!workspaceReady) return
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => window.api.notifyWorkspacePainted())
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [workspaceReady])
+
   useEffect(() => {
     if (!backgroundNotice || backgroundNotice.working) return
     const timer = window.setTimeout(() => setBackgroundNotice(null), 5000)
@@ -604,6 +625,20 @@ export default function WorkspaceApp(): ReactElement {
             aria-label="项目侧栏" aria-expanded={!navCollapsed} onClick={() => setNavCollapsed(value => !value)}><WorkspaceIcon name="PanelLeft" /></button>
           {activeProject && <span className="workbench-project-name" title={activeProject.name}>{activeProject.name}</span>}
           <strong className="workbench-session-title" title={activeGroup?.title ?? activeSession?.title}>{activeGroup?.title ?? activeSession?.title}</strong>
+          <button
+            type="button"
+            className="workspace__release-notes-button"
+            title={chatBadge.onlineUsers > 0 ? `交流群（${chatBadge.onlineUsers} 人在线）` : '打开 Web2Term 交流群'}
+            aria-label={`交流群${chatBadge.unreadCount > 0 ? `，${chatBadge.unreadCount} 条未读` : ''}`}
+            onClick={() => void window.api.openCommunityChatWindow()}
+          >
+            <WorkspaceIcon name="Users" />
+            {chatBadge.unreadCount > 0 ? (
+              <span className="release-notes-badge" aria-hidden="true">
+                {chatBadge.unreadCount > 99 ? '99+' : chatBadge.unreadCount}
+              </span>
+            ) : null}
+          </button>
           <Feedback open={feedbackOpen} auth={auth} accountError={authError} onRetryAuth={refreshAuth}
             onOpenSettings={section => { setFeedbackOpen(false); openSettings(section) }}
             onOpen={() => { window.api.setEmbedVisible(false); setReleaseNotesOpen(false); setFeedbackOpen(true) }} onClose={() => setFeedbackOpen(false)} />
