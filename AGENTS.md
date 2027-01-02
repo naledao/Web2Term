@@ -100,9 +100,17 @@ npm run dist:win     # 打 Windows 安装包
 
 不要完整或分段下载安装包、便携包、更新清单、blockmap 等附件，也不要另行下载 Actions 构建产物。现有工作流内的自动检查照常执行。日志或元数据不足时，明确说明未确认的项目。
 
+## 仅部署后端
+
+用户明确要求「仅部署后端」时，只推送 `backend/**` 改动以触发 [backend-deploy.yml](.github/workflows/backend-deploy.yml)，**不触发桌面端发版，不创建或发布更新说明，也不派出 Mac 同步评估与 Windows 便携版同步子代理**。
+
+1. 先核验本次后端改动的离线单测及 Linux amd64 交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath ./cmd/server`），并检查改动是否需要更新根目录 `README.md` 或 `website/`。
+2. 若本地 `main` 领先 `origin/main` 的提交均为纯 `backend/**` 改动，直接推送到 `origin/main`；若未推送提交中混有桌面端改动（如 `src/**`），不创建临时分支，直接在 `main` 上基于 `origin/main` 拆出一个只包含 `backend/**` 最终状态的纯后端提交（核对暂存区全部位于 `backend/` 下）推送到 `origin/main`，随后将剩余桌面端提交按原提交说明无损重放到该纯后端提交之上，并用 `git diff <原HEAD> HEAD` 确认与拆分前完全一致。
+3. 推送后等待 `Build and deploy Go backend over SSH` 工作流执行完成，确认成功且未触发 `Build and Release Desktop`，向用户汇报部署结果即可。
+
 ## 推送 main 后的两个独立子代理
 
-每次按用户要求成功推送 `main` 后，分别派出 Mac 同步评估子代理和 Windows 便携版同步子代理。**两者的模型、推理强度等模型参数都继承当前主会话的设置**。创建时均使用 `fork_turns: "none"`，省略 `model` 和 `reasoning_effort`，不单独指定或覆盖模型参数。两个子代理各自接收任务，互不兼任。
+每次按用户要求成功推送 `main` 后（**上文「仅部署后端」的纯后端推送除外**），分别派出 Mac 同步评估子代理和 Windows 便携版同步子代理。**两者的模型、推理强度等模型参数都继承当前主会话的设置**。创建时均使用 `fork_turns: "none"`，省略 `model` 和 `reasoning_effort`，不单独指定或覆盖模型参数。两个子代理各自接收任务，互不兼任。
 
 ### Mac 同步评估与 GitHub Issue
 
