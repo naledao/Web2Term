@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { AppInfo, AppSettings, AppSettingsPatch, ManagedSessionSummary, SshTransferTask, UpdateStatus, WorkspaceState, WorkspaceProject } from '../../shared/types'
 import type { PortableRecoveryItem } from '@shared/portable-workspace'
+import type { CommunityChatBadgeState } from '../../shared/community-chat'
 import type { GroupSnapshot, GroupSummary } from '../../shared/group-chat'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import WorkspaceProjectDialog from './components/WorkspaceProjectDialog'
@@ -95,6 +96,8 @@ export default function WorkspaceApp(): ReactElement {
   const [createGroupProjectId, setCreateGroupProjectId] = useState<string | null | undefined>(undefined)
   const [addAgentGroupId, setAddAgentGroupId] = useState<string | null>(null)
   const [groupQuestionShortcut, setGroupQuestionShortcut] = useState<QuestionShortcut | null>(null)
+  const [pendingExpandSession, setPendingExpandSession] = useState<ManagedSessionSummary | null>(null)
+  const [pendingDissolveGroup, setPendingDissolveGroup] = useState<GroupSummary | null>(null)
   const [pendingArchiveGroup, setPendingArchiveGroup] = useState<GroupSummary | null>(null)
   const [projects, setProjects] = useState<WorkspaceProject[]>([])
   const [projectEditor, setProjectEditor] = useState<{ project: WorkspaceProject | null } | null>(null)
@@ -120,7 +123,16 @@ export default function WorkspaceApp(): ReactElement {
   const appVersion = appInfo?.version ?? ''
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [chatBadge, setChatBadge] = useState<CommunityChatBadgeState>({ unreadCount: 0, onlineUsers: 0, connectionStatus: 'disconnected' })
   const { auth, error: authError, refresh: refreshAuth } = useBackendAccount()
+  useEffect(() => {
+    let alive = true
+    void window.api.getCommunityChatBadge().then(state => { if (alive) setChatBadge(state) }).catch(() => undefined)
+    const unsubscribe = window.api.onCommunityChatEvent(event => {
+      if (event.type === 'badge.updated') setChatBadge(event.badge)
+    })
+    return () => { alive = false; unsubscribe() }
+  }, [])
   const isAdmin = auth?.status === 'signed-in' && auth.user?.role === 'ADMIN'
   const [adminOpening, setAdminOpening] = useState(false)
   const openAdmin = async (): Promise<void> => {
@@ -140,7 +152,7 @@ export default function WorkspaceApp(): ReactElement {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [loginRequest, setLoginRequest] = useState<{ origin: LoginOrigin; trigger: HTMLElement | null; email?: string } | null>(null)
   const [logoutRequest, setLogoutRequest] = useState<{ origin: 'workspace' | 'settings'; trigger: HTMLElement | null } | null>(null)
-  const theme = settings?.theme ?? 'light'
+  const theme = settings?.theme ?? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
   useEffect(() => window.api.onTerminalNotesAccountChanged(clearImportedDrafts), [])
   const appearance = settings?.appearance ?? DEFAULT_APPEARANCE
   const transparency = transparencyPreview ?? appearance.transparency
@@ -181,6 +193,17 @@ export default function WorkspaceApp(): ReactElement {
     runSettingsUpdate(() => window.api.updateSettings(patch)), [runSettingsUpdate])
   useEffect(refreshSettings, [refreshSettings, auth?.status, auth?.backendUrl, auth?.expiresAt])
   useEffect(() => window.api.onAppearanceChanged(refreshSettings), [refreshSettings])
+  // The native window can be ready while the JS bundle or initial IPC reads
+  // are still pending. Give the committed workspace a paint before revealing it.
+  const workspaceReady = (workspace !== INITIAL_WORKSPACE || !!navigationError) && (!!settings || !!settingsError)
+  useEffect(() => {
+    if (!workspaceReady) return
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => window.api.notifyWorkspacePainted())
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [workspaceReady])
+
   useEffect(() => {
     if (!backgroundNotice || backgroundNotice.working) return
     const timer = window.setTimeout(() => setBackgroundNotice(null), 5000)
@@ -567,7 +590,7 @@ export default function WorkspaceApp(): ReactElement {
   const workspaceModalOpen = appearanceOpen !== null || transfersOpen || newSessionOpen || web2termDeviceDialogOpen
     || projectEditor !== null || movingSession !== null || releaseNotesOpen || feedbackOpen
     || settingsOpen || loginRequest !== null || logoutRequest !== null || accountMenuOpen || portableRecovery.length > 0
-    || createGroupProjectId !== undefined || pendingArchiveGroup !== null
+    || createGroupProjectId !== undefined || pendingExpandSession !== null || pendingDissolveGroup !== null || pendingArchiveGroup !== null
   const newSessionProject = projects.find(project => project.id === newSessionProjectId)
   const activeGroup = workspace.view === 'group' ? groups.find(item => item.id === workspace.groupId) : undefined
   const visibleGroupSnapshot = groupSnapshot?.group.id === workspace.groupId ? groupSnapshot : null
@@ -641,6 +664,20 @@ export default function WorkspaceApp(): ReactElement {
             aria-label="项目侧栏" aria-expanded={!navCollapsed} onClick={() => setNavCollapsed(value => !value)}><WorkspaceIcon name="PanelLeft" /></button>
           {activeProject && <span className="workbench-project-name" title={activeProject.name}>{activeProject.name}</span>}
           <strong className="workbench-session-title" title={activeGroup?.title ?? activeSession?.title}>{activeGroup?.title ?? activeSession?.title}</strong>
+          <button
+            type="button"
+            className="workspace__release-notes-button"
+            title={chatBadge.onlineUsers > 0 ? `交流群（${chatBadge.onlineUsers} 人在线）` : '打开 Web2Term 交流群'}
+            aria-label={`交流群${chatBadge.unreadCount > 0 ? `，${chatBadge.unreadCount} 条未读` : ''}`}
+            onClick={() => void window.api.openCommunityChatWindow()}
+          >
+            <WorkspaceIcon name="Users" />
+            {chatBadge.unreadCount > 0 ? (
+              <span className="release-notes-badge" aria-hidden="true">
+                {chatBadge.unreadCount > 99 ? '99+' : chatBadge.unreadCount}
+              </span>
+            ) : null}
+          </button>
           <Feedback open={feedbackOpen} auth={auth} accountError={authError} onRetryAuth={refreshAuth}
             onOpenSettings={section => { setFeedbackOpen(false); openSettings(section) }}
             onOpen={() => { window.api.setEmbedVisible(false); setReleaseNotesOpen(false); setFeedbackOpen(true) }} onClose={() => setFeedbackOpen(false)} />
@@ -662,14 +699,13 @@ export default function WorkspaceApp(): ReactElement {
           onExpandToGroup={item => {
             window.api.setEmbedVisible(false)
             setNavigationError('')
-            void window.api.expandSessionToGroup(item.id).catch(cause => {
-              setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '扩展为群聊失败。')
-            })
+            setPendingExpandSession(item)
           }}
           onNewProject={() => editProject(null)} onEditProject={editProject}
           onRemoveProject={(project, anchor) => { removeProjectTrigger.current = anchor; setNavigationError(''); setPendingProjectDelete(project) }}
           onMoveSession={item => { setNavigationError(''); window.api.setEmbedVisible(false); setMoveTarget(item.projectId ?? ''); setMovingSession(item) }}
           onDeleteSession={(item, anchor) => { deleteSessionTrigger.current = anchor; setPendingDelete(item) }}
+          onDissolveGroup={group => { window.api.setEmbedVisible(false); setNavigationError(''); setPendingDissolveGroup(group) }}
           onArchiveGroup={group => { window.api.setEmbedVisible(false); setPendingArchiveGroup(group) }} />
         {activeSession?.needsLocalDirectory ? <button type="button" className="workspace-navigation__portable-action"
           onClick={() => activeProject?.needsDirectory ? editProject(activeProject)
@@ -965,6 +1001,40 @@ export default function WorkspaceApp(): ReactElement {
         onClose={() => setCreateGroupProjectId(undefined)}
         onCreated={group => { setCreateGroupProjectId(undefined); void window.api.openGroup(group.id) }}
       /> : null}
+      <ConfirmDialog
+        open={pendingExpandSession !== null}
+        anchor={null}
+        containerRef={navigationRef}
+        title={`将“${pendingExpandSession?.title || '对话'}”扩展为群聊？`}
+        description="该单聊会作为群聊的首位成员并保留原对话历史与终端状态；之后可随时在群聊中将其「移出」或「解散群聊」恢复为独立单聊。"
+        confirmLabel="扩展为群聊"
+        onCancel={() => setPendingExpandSession(null)}
+        onConfirm={() => {
+          const target = pendingExpandSession
+          setPendingExpandSession(null)
+          if (target) void window.api.expandSessionToGroup(target.id).catch(cause => {
+            setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '扩展为群聊失败。')
+          })
+        }}
+      />
+      <ConfirmDialog
+        open={pendingDissolveGroup !== null}
+        anchor={null}
+        containerRef={navigationRef}
+        title={`解散群聊“${pendingDissolveGroup?.title || '群聊'}”？`}
+        description="将停止群内派发并解散此群聊，群内全部成员的底层会话将恢复回左侧独立单聊列表（保留各自对话历史与终端状态，不会被归档）。本群的群聊时间线记录将被清除。"
+        confirmLabel="解散群聊"
+        onCancel={() => setPendingDissolveGroup(null)}
+        onConfirm={() => {
+          const target = pendingDissolveGroup
+          setPendingDissolveGroup(null)
+          if (target) void window.api.dissolveGroup(target.id).then(ok => {
+            if (ok) clearGroupDraftAndCache(target.id)
+          }).catch(cause => {
+            setNavigationError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '解散群聊失败。')
+          })
+        }}
+      />
       <ConfirmDialog
         open={pendingArchiveGroup !== null}
         anchor={null}

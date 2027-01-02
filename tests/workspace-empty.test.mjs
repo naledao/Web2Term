@@ -8,7 +8,7 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
 const ast = ts.createSourceFile('index.ts', source, ts.ScriptTarget.ES2022, true)
-const functions = ['showEmptyWorkspace', 'showWorkspaceManager', 'restoreWorkspaceSelection', 'archiveSession', 'unarchiveSession', 'deleteArchivedSession']
+const functions = ['focusManagerWindow', 'showEmptyWorkspace', 'showWorkspaceManager', 'restoreWorkspaceSelection', 'archiveSession', 'unarchiveSession', 'deleteArchivedSession']
 const code = functions.map(name => {
   const declaration = ast.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name)
   assert.ok(declaration, `${name} exists`)
@@ -30,7 +30,7 @@ function fixture(ids = [], current = ids[0] ?? null, groups = []) {
   let archivedBroadcasts = 0
   let splashCloses = 0
   let shown = 0
-  const runtimes = new Map(ids.map(id => [id, { id, web2term: null, getGroupId: () => null, dispose() { disposed.push(id) }, setActive() {} }]))
+  const runtimes = new Map(ids.map(id => [id, { id, web2term: null, mountedTerminals: { web2termShells: () => [] }, getGroupId: () => null, dispose() { disposed.push(id) }, setActive() {} }]))
   const context = {
     runtimes, currentSessionId: current, currentGroupId: null, workspaceOpenSshDialog: true,
     managerWindow: { isDestroyed: () => false, isMinimized: () => false, show() { shown++ }, focus() {}, restore() {} },
@@ -45,7 +45,8 @@ function fixture(ids = [], current = ids[0] ?? null, groups = []) {
       getSetting() { return null },
       setSetting() {}
     },
-    splashWindow: null, splashClosing: false,
+    splashWindow: null, splashClosing: false, managerStartup: null, quitting: false, portableTrialStarting: false,
+    writeEmbedVisibilityDiagnostic() {}, humanVerificationsBySession: new Map(), usageLimitsBySession: new Map(),
     parseWeb2termBinding() { return null },
     platformById() { return { id: 'chatgpt' } },
     CHATGPT_PLATFORM: { id: 'chatgpt' },

@@ -6,12 +6,14 @@ import {
   GROUP_MAX_FILES,
   GROUP_MAX_FILE_BYTES,
   GROUP_MAX_RELAY_TURNS_UNLIMITED,
+  GROUP_USER_TEXT_MAX,
   findGroupMentionRanges,
   formatGroupAttachmentSize,
   groupMentionQuery,
   isGroupImageMimeType,
   parseGroupMentions
 } from '@shared/group-chat'
+import { COMPOSER_EXEC_INSERT_MAX, insertTextareaText, planLargeTextPaste, trimPastedLines } from '../composer-paste'
 import { analyzeMemberRoleImpacts } from '@shared/group-role-sync'
 import { cleanFocusAnswer } from '@shared/focus-chat'
 import type {
@@ -518,7 +520,9 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
   const [sending, setSending] = useState(() => isGroupComposerSending(group.id))
   const [stopping, setStopping] = useState(false)
   const [dragOver, setDragOver] = useState(false)
+  const [pasteNotice, setPasteNotice] = useState('')
   const composer = useRef<HTMLFormElement>(null)
+  useEffect(() => { setPasteNotice('') }, [group.id])
   const input = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const filesRef = useRef<GroupDraftFile[]>(draftFiles)
@@ -612,12 +616,14 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
   }
   useLayoutEffect(() => {
     syncMirror()
+  }, [draft, draftFiles.length, agents.length])
+  useLayoutEffect(() => {
     const field = input.current
     if (!field || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(syncMirror)
     observer.observe(field)
     return () => observer.disconnect()
-  }, [draft, draftFiles.length, agents.length])
+  }, [group.id, agents.length > 0])
   const addFiles = (incoming: File[]): void => {
     if (!incoming.length || sending || !agents.length) return
     const current = filesRef.current
@@ -646,18 +652,13 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
     setDraftFiles(next)
   }
   const insertTextAtCursor = (field: HTMLTextAreaElement, text: string): void => {
-    field.focus()
-    if (document.execCommand?.('insertText', false, text)) return
-    const start = field.selectionStart ?? field.value.length
-    const end = field.selectionEnd ?? start
-    const nextValue = field.value.slice(0, start) + text + field.value.slice(end)
-    setDraft(nextValue)
-    const nextCaret = start + text.length
-    setCaret(nextCaret)
-    if (text && group.dispatchMode === 'auto_relay') window.api.notifyGroupComposerTyping(group.id)
-    requestAnimationFrame(() => {
-      if (field.isConnected) field.setSelectionRange(nextCaret, nextCaret)
-    })
+    insertTextareaText(field, text, (nextValue, nextCaret) => {
+      setDraft(nextValue)
+      setCaret(nextCaret)
+      setMentionIndex(0)
+      setPickerOpen(false)
+      if (text && group.dispatchMode === 'auto_relay') window.api.notifyGroupComposerTyping(group.id)
+    }, GROUP_USER_TEXT_MAX)
   }
   const hasPayload = Boolean(draft.trim() || draftFiles.length > 0)
   const highlightedDraft = useMemo(() => renderMentionText(draft, agents, 'group-mention-mark'), [draft, agents])
@@ -738,6 +739,7 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
     setGroupSendError(submittedGroupId, '')
     setGroupComposerSending(submittedGroupId, true)
     onError('')
+    setPasteNotice('')
     try {
       const files = submittedFiles.length > 0
         ? await Promise.all(submittedFiles.map(item => encodeGroupFile(item.file)))
@@ -834,6 +836,7 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
 
   return <div className="focus-chat__bottom">
     {error ? <div className="focus-chat__error" role="alert">{error}</div> : null}
+    {pasteNotice ? <div className="focus-chat__notice" role="status">{pasteNotice}<button type="button" onClick={() => setPasteNotice('')}>知道了</button></div> : null}
     <GroupQueue active={active} onCancel={id => void cancel(id)} onSelect={onSelectDelivery} />
     <form ref={composer}
       className={'focus-composer' + (active.length ? ' has-queue' : '') + (dragOver ? ' is-dragover' : '')}
@@ -885,12 +888,13 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
         <textarea ref={input} aria-label="群聊消息"
           aria-controls={menuOpen && !pickerOpen ? listId : undefined}
           aria-activedescendant={menuOpen && !pickerOpen ? listId + '-' + activeIndex : undefined}
-          value={draft} rows={2} disabled={!agents.length} readOnly={sending}
+          value={draft} maxLength={GROUP_USER_TEXT_MAX} rows={2} disabled={!agents.length} readOnly={sending}
           placeholder={agents.length ? '描述你想完成的任务… 输入 @ 点名，可粘贴或拖拽图片/文件' : '添加 Agent 后即可发送消息'}
           onChange={event => {
-            const value = event.target.value
+            const rawValue = event.target.value
+            const value = rawValue.length > GROUP_USER_TEXT_MAX ? rawValue.slice(0, GROUP_USER_TEXT_MAX) : rawValue
             setDraft(value)
-            setCaret(event.target.selectionStart)
+            setCaret(Math.min(event.target.selectionStart, value.length))
             setMentionIndex(0)
             setPickerOpen(false)
             if (value.length > draft.length && group.dispatchMode === 'auto_relay') window.api.notifyGroupComposerTyping(group.id)
@@ -902,15 +906,45 @@ function GroupComposer({ group, agents, active, error, onError, onSelectDelivery
               : [...event.clipboardData.items]
                   .filter(item => item.kind === 'file')
                   .flatMap(item => { const file = item.getAsFile(); return file ? [file] : [] })
-            if (!pastedFiles.length) return
+            const raw = event.clipboardData.getData('text/plain')
+            const text = trimPastedLines(raw)
+            const field = event.currentTarget
+            const currentFiles = filesRef.current
+            const pastedBytes = pastedFiles.reduce((sum, file) => sum + file.size, 0)
+            const currentBytes = currentFiles.reduce((sum, item) => sum + item.file.size, 0)
+            const plan = text
+              ? planLargeTextPaste({
+                  currentValue: field.value,
+                  selectionStart: field.selectionStart ?? field.value.length,
+                  selectionEnd: field.selectionEnd ?? field.value.length,
+                  pastedText: text,
+                  maxLength: GROUP_USER_TEXT_MAX,
+                  canAttachFile: agents.length > 0 && !sending,
+                  attachUnavailableReason: sending ? '当前正在发送，暂不可添加附件' : undefined,
+                  remainingFileSlots: GROUP_MAX_FILES - currentFiles.length - pastedFiles.length,
+                  remainingFileBytes: GROUP_MAX_BATCH_BYTES - currentBytes - pastedBytes,
+                  maxFileBytes: GROUP_MAX_FILE_BYTES,
+                  existingFileNames: [...currentFiles.map(item => item.file.name), ...pastedFiles.map(file => file.name)]
+                })
+              : null
+
+            if (!pastedFiles.length && plan?.kind === 'insert' && plan.text === raw && raw.length <= COMPOSER_EXEC_INSERT_MAX) {
+              return
+            }
             event.preventDefault()
-            if (sending) {
+            if (pastedFiles.length && sending) {
               onError('当前正在发送，请等待完成后再粘贴附件。')
               return
             }
-            addFiles(pastedFiles)
-            const text = event.clipboardData.getData('text/plain')
-            if (text) insertTextAtCursor(event.currentTarget, text)
+            if (plan?.kind === 'attach') {
+              const textFile = new File([plan.text], plan.fileName, { type: 'text/plain' })
+              addFiles([...pastedFiles, textFile])
+              setPasteNotice(plan.notice)
+              return
+            }
+            if (pastedFiles.length) addFiles(pastedFiles)
+            if (plan && plan.text) insertTextAtCursor(field, plan.text)
+            if (plan?.notice) setPasteNotice(plan.notice)
           }}
           onScroll={syncMirror}
           onSelect={event => { if (!pickerOpen) setCaret(event.currentTarget.selectionStart) }}
@@ -1716,7 +1750,7 @@ export default function GroupChatView({
                 <button type="button" onClick={() => setAgentDialog({ open: true, editing: agent, cloneFrom: null })}>编辑</button>
                 <button type="button" onClick={() => setAgentDialog({ open: true, editing: null, cloneFrom: agent })}>复制</button>
                 {state?.loaded ? <button type="button" onClick={() => void runAction(() => window.api.unloadGroupAgentPages(agent.id))}>释放内存</button> : null}
-                <button type="button" className="is-danger" onClick={() => void runAction(() => window.api.removeGroupAgent(agent.id))}>移出</button>
+                <button type="button" className="is-danger" title="移出群聊并恢复为独立单聊" onClick={() => void runAction(() => window.api.removeGroupAgent(agent.id))}>移出</button>
               </div>
             </section>
           })}
@@ -1736,6 +1770,7 @@ export default function GroupChatView({
       editingState={editingAgent ? stateByAgent.get(editingAgent.id) ?? null : null}
       cloneFromAgent={cloneFromAgent}
       onCloneRole={agent => setAgentDialog({ open: true, editing: null, cloneFrom: agent })}
+      onRemoved={closeAgentDialog}
       onOpenTeamAssistant={agents.length === 0 ? () => {
         closeAgentDialog()
         setTeamAssistantOpen(true)
@@ -1754,6 +1789,11 @@ export default function GroupChatView({
       onClose={() => setSettingsOpen(false)}
       onSaved={() => setSettingsOpen(false)}
       onArchived={() => {
+        clearGroupDraftAndCache(group.id)
+        setSettingsOpen(false)
+        onGroupArchived()
+      }}
+      onDissolved={() => {
         clearGroupDraftAndCache(group.id)
         setSettingsOpen(false)
         onGroupArchived()

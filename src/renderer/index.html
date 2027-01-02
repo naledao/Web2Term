@@ -15,9 +15,19 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: theme-background:; font-src 'self' data:; connect-src 'self' ws: wss: pdf-asset:; object-src 'none'; base-uri 'self'; form-action 'none'"
     />
+    <style>
+      /* Visible only if the startup deadline expires before React mounts. */
+      #workspace-starting {
+        position: fixed; inset: 0; display: grid; place-items: center;
+        background: #fff; color: #58677d; font: 14px system-ui, sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        #workspace-starting { background: #0b0e14; color: #a1b2bf; }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div id="workspace-starting" role="status">正在加载工作区…</div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

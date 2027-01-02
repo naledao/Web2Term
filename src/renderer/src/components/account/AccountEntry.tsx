@@ -12,7 +12,7 @@ function Avatar({ user }: { user: BackendUser }): JSX.Element {
   const [failed, setFailed] = useState(false)
   const initials = [...(user.nickname.trim() || user.email)][0]?.toUpperCase() ?? '?'
   return <span className="workspace-account__avatar" aria-hidden="true">
-    {!failed && user.avatarUrl?.startsWith('https://')
+    {!failed && user.avatarUrl && /^https?:\/\//i.test(user.avatarUrl)
       ? <img src={user.avatarUrl} alt="" onError={() => setFailed(true)} />
       : initials}
   </span>

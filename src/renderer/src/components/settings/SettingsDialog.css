@@ -284,6 +284,22 @@ code.preferences-proxy__value { font-size: 13px; }
 .preferences-search-results .preferences-icon { color: var(--preferences-secondary); }
 .preferences-dialog [data-settings-highlight] { outline: 2px solid var(--preferences-accent); outline-offset: -2px; border-radius: 7px; }
 .preferences-dialog :is([data-settings-target], .preferences-panel) { scroll-margin: 10px; }
+.preferences-account-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  flex: none;
+}
+.preferences-account-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.preferences-nickname-input { width: 180px; }
+.preferences-profile-msg { margin: 4px 16px 8px; }
 
 @media (max-height: 720px) {
   .preferences-dialog { height: min(700px, calc(100dvh - 32px)); }

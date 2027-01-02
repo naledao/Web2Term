@@ -66,7 +66,7 @@ import { validFocusImageTarget, type FocusImageDownloadResult } from '../shared/
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome, GeminiComposerMode, GeminiPreferredModel } from '../shared/focus-chat'
-import { focusOwnerAccountId, geminiComposerModeKey, geminiModelLabelsDiffer, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
+import { focusOwnerAccountId, geminiComposerModeKey, geminiModelLabelsDiffer, geminiPreferredModelKey, normalizePlatformConversationTitle, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText, focusTextWithoutPresentation } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
@@ -293,6 +293,10 @@ interface PlatformEmbed {
   restoringConversationId?: string
   url: string
   title: string
+  /** Last normalized page title observed on the active conversation, used to ignore stale SPA titles on switch. */
+  lastObservedTitle?: string
+  /** Stale title carried over from the previous conversation during a same-document switch; ignored until changed. */
+  ignoredStaleTitle?: string
   terminalModeEnabled?: boolean
   recentNewChat?: { id: string; at: number }
   pendingNewChatResetTimer?: ReturnType<typeof setTimeout>
@@ -701,8 +705,8 @@ export class SessionRuntime {
   private unregisterComputerUseTools: (() => void) | null = null
   private active = false
   private pageLifecycleEpoch = 0
-  private chatGptIdleTimer?: ReturnType<typeof setTimeout>
-  private chatGptIdleCheck?: { invalidated: boolean }
+  private idleBackgroundTimers?: Map<string, ReturnType<typeof setTimeout>>
+  private idleBackgroundChecks?: Map<string, { invalidated: boolean }>
   // The developer A/B measures the original policy and temporarily controls the same setting.
   private readonly refreshChatGptBackgroundRendering = !app.isPackaged &&
     process.env.WEB2TERM_RENDERER_DIAG === '1' && process.env.WEB2TERM_RENDERER_DIAG_THROTTLE === '1'
@@ -1038,7 +1042,7 @@ export class SessionRuntime {
         const entry = this.accountEmbedEntry(platform.id, this.accountIdFor(platform.id))
         if (isStarting && !entry.conversationId && options.initialConversationId && isEphemeralConversation(platform, options.initialConversationId)) {
           entry.localOnlyConversationId = options.initialConversationId
-          entry.title = options.store.conversationTitle(options.initialConversationId)
+          entry.title = normalizePlatformConversationTitle(platform.id, options.store.conversationTitle(options.initialConversationId), platform.label)
         }
         this.embeds.set(platform.id, entry)
         continue
@@ -1049,7 +1053,9 @@ export class SessionRuntime {
         conversationId: isStarting ? options.initialConversationId ?? null : null,
         restoringConversationId: options.portable && isStarting ? options.initialConversationId ?? undefined : undefined,
         url: isStarting ? options.initialUrl ?? '' : '',
-        title: isStarting && options.initialConversationId ? options.store.conversationTitle(options.initialConversationId) : ''
+        title: isStarting && options.initialConversationId
+          ? normalizePlatformConversationTitle(platform.id, options.store.conversationTitle(options.initialConversationId), platform.label)
+          : ''
       })
     }
     this.ensureEmbed(options.platform.id)
@@ -1482,7 +1488,7 @@ export class SessionRuntime {
         // The initial did-start-loading can still describe the empty document. It must
         // not replace a restored conversation or invalidate its pending deliveries.
         if (!isCurrent() || (state.conversationId === null && (!state.url || state.url === 'about:blank'))) return
-        if (platform.id === 'chatgpt') this.refreshChatGptBackgroundRendering?.()
+        this.refreshChatGptBackgroundRendering?.()
         if (isActive() && this.pendingCompaction && state.conversationId !== this.pendingCompaction.conversationId) {
           if (isActive()) this.send(IpcChannels.embedState, this.getEmbedState())
           return
@@ -1529,9 +1535,19 @@ export class SessionRuntime {
           if (isActive()) this.send(IpcChannels.embedState, this.decorateEmbedState(nextState))
 
           if (nextState.conversationId !== entry.conversationId) {
-            entry.title = ''
             const previousConversationId = entry.conversationId
+            const previousTitle = entry.lastObservedTitle || entry.title
             const createdNewChat = previousConversationId === null && nextState.conversationId !== null
+            entry.ignoredStaleTitle = previousConversationId !== null && nextState.conversationId !== null && previousTitle
+              ? previousTitle
+              : undefined
+            entry.lastObservedTitle = undefined
+            const savedTitle = nextState.conversationId
+              ? (this.options.store?.conversationTitle?.(nextState.conversationId) ?? '')
+              : ''
+            entry.title = nextState.conversationId
+              ? normalizePlatformConversationTitle(platform.id, savedTitle, platform.label)
+              : ''
             if (!createdNewChat) {
               entry.groupTimelineReply = undefined
               entry.groupHandoffReply = undefined
@@ -1587,8 +1603,18 @@ export class SessionRuntime {
               this.options.onGroupTaskConversationBound?.(nextState.conversationId)
             } else this.clearGroupTask(entry)
           }
-          if (nextState.conversationId && nextState.title) entry.title = nextState.title
-          else if (recovery?.localOnlyConversationId && !entry.title) entry.title = this.options.store.conversationTitle(recovery.localOnlyConversationId)
+          if (nextState.conversationId) {
+            const candidateTitle = normalizePlatformConversationTitle(platform.id, nextState.title, platform.label)
+            if (candidateTitle) entry.lastObservedTitle = candidateTitle
+            if (entry.ignoredStaleTitle && candidateTitle !== entry.ignoredStaleTitle) {
+              entry.ignoredStaleTitle = undefined
+            }
+            if (!entry.title && candidateTitle && candidateTitle !== entry.ignoredStaleTitle) {
+              entry.title = candidateTitle
+            }
+          } else if (recovery?.localOnlyConversationId && !entry.title) {
+            entry.title = normalizePlatformConversationTitle(platform.id, this.options.store.conversationTitle(recovery.localOnlyConversationId), platform.label)
+          }
           const loginKey = nextState.loginRequired ? `${nextState.loginRequired.host}${nextState.loginRequired.path}` : ''
           if (loginKey !== (entry.lastLoginRequiredKey ?? '')) {
             entry.lastLoginRequiredKey = loginKey
@@ -1647,7 +1673,7 @@ export class SessionRuntime {
         applyState(state, userNavigation)
       },
       onReady: () => {
-        if (isCurrent() && platform.id === 'chatgpt') this.refreshChatGptBackgroundRendering?.()
+        if (isCurrent()) this.refreshChatGptBackgroundRendering?.()
         /*
          * Same rule as the state push above: only the visible view decides that startup
          * is over. A background platform finishing its load says nothing about the page
@@ -1657,7 +1683,30 @@ export class SessionRuntime {
       },
       onConversation: (conversation) => {
         if (!isCurrent()) return
-        this.options.store.upsert(conversation, this.currentConversationProject())
+        const cleanTitle = normalizePlatformConversationTitle(platform.id, conversation.title, platform.label)
+        let persistedTitle = cleanTitle
+        if (conversation.id === entry.conversationId) {
+          if (entry.ignoredStaleTitle && cleanTitle !== entry.ignoredStaleTitle) {
+            entry.ignoredStaleTitle = undefined
+          }
+          if (entry.title) {
+            persistedTitle = entry.title
+          } else if (cleanTitle && cleanTitle !== entry.ignoredStaleTitle) {
+            entry.title = cleanTitle
+            persistedTitle = cleanTitle
+            this.options.onSummaryChanged()
+          } else {
+            persistedTitle = ''
+          }
+        } else {
+          const existingTitle = normalizePlatformConversationTitle(
+            platform.id,
+            this.options.store?.conversationTitle?.(conversation.id) ?? '',
+            platform.label
+          )
+          persistedTitle = existingTitle || cleanTitle
+        }
+        this.options.store.upsert({ ...conversation, title: persistedTitle }, this.currentConversationProject())
         this.flushContextUsage(platform.id, conversation.id)
         this.flushDeferredCommands(conversation.id)
         this.flushPendingGoal(conversation.id)
@@ -1667,7 +1716,28 @@ export class SessionRuntime {
       },
       onSynced: (scraped) => {
         if (!isCurrent()) return
-        this.options.store.upsertMany(scraped)
+        let summaryChanged = false
+        const normalized = scraped.map((item) => {
+          const cleanTitle = normalizePlatformConversationTitle(platform.id, item.title, platform.label)
+          if (item.id === entry.conversationId) {
+            if (entry.title) return { ...item, title: entry.title }
+            if (cleanTitle) {
+              entry.title = cleanTitle
+              entry.ignoredStaleTitle = undefined
+              summaryChanged = true
+              return { ...item, title: cleanTitle }
+            }
+            return { ...item, title: '' }
+          }
+          const existingTitle = normalizePlatformConversationTitle(
+            platform.id,
+            this.options.store?.conversationTitle?.(item.id) ?? '',
+            platform.label
+          )
+          return { ...item, title: existingTitle || cleanTitle }
+        })
+        this.options.store.upsertMany(normalized)
+        if (summaryChanged) this.options.onSummaryChanged()
         this.broadcastConversations()
       },
       onUserStarted: (text, files, editToken, submission, scheduledRunId, userSkills, reviewToken) => {
@@ -2543,6 +2613,7 @@ export class SessionRuntime {
       this.options.onGroupLoginRequiredChanged?.()
     }
     this.options.onGroupAccountChanged?.(platformId, supportsPlatformAccounts(platformId) ? this.accountIdFor(platformId) : DEFAULT_PLATFORM_ACCOUNT_ID)
+    this.refreshChatGptBackgroundRendering?.()
     this.options.onSummaryChanged()
     return true
   }
@@ -2557,7 +2628,7 @@ export class SessionRuntime {
     return {
       platform,
       embed: null,
-      title: conversationId ? this.options.store.conversationTitle(conversationId) : '',
+      title: conversationId ? normalizePlatformConversationTitle(platformId, this.options.store.conversationTitle(conversationId), platform.label) : '',
       restoringConversationId: this.options.portable ? conversationId ?? undefined : undefined,
       url: location?.url ?? platform.homeUrl,
       conversationId
@@ -2572,18 +2643,23 @@ export class SessionRuntime {
   }
 
   private chatGptThrottleBlockReason(entry: PlatformEmbed, contents: Electron.WebContents): string | null {
+    const platformId = entry.platform?.id ?? 'chatgpt'
     const embed = entry.embed
-    if (this.disposed || this.embeds.get('chatgpt') !== entry || !embed || embed.contents() !== contents) return 'workspace-or-view-replaced'
-    if (this.active) return 'workspace-active'
+    if (this.disposed || this.embeds.get(platformId) !== entry || !embed || embed.contents() !== contents) return 'workspace-or-view-replaced'
+    const isActivePlatform = !this.activePlatformId || this.activePlatformId === platformId
+    if (this.active && isActivePlatform) return 'workspace-active'
     const viewReason = embed.backgroundThrottleBlockReason(contents)
     if (viewReason) return viewReason
     const status = embed.getInterceptorStatus()
     if (!status.installed) return 'interceptor-unavailable'
     if (status.pendingQuestion) return 'question-pending'
     if (status.taskStartedAt !== null && status.taskFinishedAt === null) return 'interceptor-task-active'
-    if (this.taskCoordinator.current('chatgpt')) return 'conversation-task-active'
-    if (this.aiOutboundQueue.state().pending > 0) return 'send-queue-pending'
-    if (this.hasActiveRuntimeWork()) return 'workspace-work-active'
+    if (this.taskCoordinator.current(platformId)) return 'conversation-task-active'
+    if (this.groupSend?.entry === entry || this.groupTurn?.entry === entry || this.groupTask?.entry === entry) return 'group-work-active'
+    if (isActivePlatform) {
+      if (this.aiOutboundQueue.state().pending > 0) return 'send-queue-pending'
+      if (this.hasActiveRuntimeWork()) return 'workspace-work-active'
+    }
     if ([...this.compactions.values()].some(task => task.busy || task.inProgress)) return 'compaction-active'
     if (this.backgroundTasks.getState().tasks.some(task => task.conversationId === entry.conversationId &&
       ['checking', 'running'].includes(task.status))) return 'background-task-active'
@@ -2591,47 +2667,76 @@ export class SessionRuntime {
   }
 
   private updateChatGptBackgroundRendering(): void {
-    const entry = this.embeds.get('chatgpt')
-    const embed = entry?.embed
-    const contents = embed?.contents()
-    if (!entry || !embed || !contents || this.active || this.disposed) {
-      clearTimeout(this.chatGptIdleTimer)
-      this.chatGptIdleTimer = undefined
-      if (this.chatGptIdleCheck) this.chatGptIdleCheck.invalidated = true
-      embed?.setIdleBackgroundThrottling(false)
-      return
-    }
-
-    if ((embed.isIdleBackgroundThrottled() || this.chatGptIdleCheck) && this.chatGptThrottleBlockReason(entry, contents)) {
-      if (this.chatGptIdleCheck) this.chatGptIdleCheck.invalidated = true
-      embed.setIdleBackgroundThrottling(false)
-    }
-    if (embed.isIdleBackgroundThrottled() || this.chatGptIdleTimer || this.chatGptIdleCheck) return
-
-    // A native reply can finish without a task event. Recheck an inactive page until it
-    // settles, then stop polling it. Queue and task changes can wake it synchronously.
-    this.chatGptIdleTimer = setTimeout(async () => {
-      this.chatGptIdleTimer = undefined
-      if (!this.chatGptThrottleBlockReason(entry, contents)) {
-        const check = this.chatGptIdleCheck = { invalidated: false }
-        try {
-          if (await embed.readBackgroundIdle(contents) && !check.invalidated && !this.chatGptThrottleBlockReason(entry, contents)) {
-            embed.setIdleBackgroundThrottling(true)
-          }
-        } finally { this.chatGptIdleCheck = undefined }
+    const timers = this.idleBackgroundTimers ?? (this.idleBackgroundTimers = new Map())
+    const checks = this.idleBackgroundChecks ?? (this.idleBackgroundChecks = new Map())
+    const cancelFor = (platformId: string): void => {
+      const timer = timers.get(platformId)
+      if (timer) {
+        clearTimeout(timer)
+        timers.delete(platformId)
       }
-      this.updateChatGptBackgroundRendering()
-    }, 2000)
-    this.chatGptIdleTimer.unref()
+      const check = checks.get(platformId)
+      if (check) {
+        check.invalidated = true
+        checks.delete(platformId)
+      }
+    }
+
+    for (const platformId of [...timers.keys()]) {
+      if (this.disposed || !this.embeds.has(platformId)) cancelFor(platformId)
+    }
+    for (const platformId of [...checks.keys()]) {
+      if (this.disposed || !this.embeds.has(platformId)) cancelFor(platformId)
+    }
+
+    for (const [platformId, entry] of this.embeds) {
+      const embed = entry?.embed
+      const contents = embed?.contents()
+      const isActivePlatform = !this.activePlatformId || this.activePlatformId === platformId
+      if (!entry || !embed || !contents || this.disposed || (this.active && isActivePlatform)) {
+        cancelFor(platformId)
+        embed?.setIdleBackgroundThrottling(false)
+        continue
+      }
+
+      if ((embed.isIdleBackgroundThrottled() || checks.has(platformId)) && this.chatGptThrottleBlockReason(entry, contents)) {
+        const check = checks.get(platformId)
+        if (check) check.invalidated = true
+        embed.setIdleBackgroundThrottling(false)
+      }
+      if (embed.isIdleBackgroundThrottled() || timers.has(platformId) || checks.has(platformId)) continue
+
+      // A native reply can finish without a task event. Recheck an inactive page until it
+      // settles, then stop polling it. Queue and task changes can wake it synchronously.
+      const timer = setTimeout(async () => {
+        timers.delete(platformId)
+        if (!this.chatGptThrottleBlockReason(entry, contents)) {
+          const check = { invalidated: false }
+          checks.set(platformId, check)
+          try {
+            if (await embed.readBackgroundIdle(contents) && !check.invalidated && !this.chatGptThrottleBlockReason(entry, contents)) {
+              embed.setIdleBackgroundThrottling(true)
+            }
+          } finally {
+            if (checks.get(platformId) === check) checks.delete(platformId)
+          }
+        }
+        this.updateChatGptBackgroundRendering()
+      }, 2000)
+      timer.unref()
+      timers.set(platformId, timer)
+    }
   }
 
   throttleProbeTarget(contents: Electron.WebContents) {
-    const entry = this.embeds.get('chatgpt')
-    const embed = entry?.embed
-    if (!entry || !embed || embed.contents() !== contents) return null
-    const blockReason = () => this.chatGptThrottleBlockReason(entry, contents)
-    return { blockReason, apply: (onInterrupted: (reason: string) => void) =>
-      blockReason() ? null : embed.startThrottleProbe(contents, onInterrupted) }
+    for (const entry of this.embeds.values()) {
+      const embed = entry?.embed
+      if (!entry || !embed || embed.contents() !== contents) continue
+      const blockReason = () => this.chatGptThrottleBlockReason(entry, contents)
+      return { blockReason, apply: (onInterrupted: (reason: string) => void) =>
+        blockReason() ? null : embed.startThrottleProbe(contents, onInterrupted) }
+    }
+    return null
   }
 
   private checkAccountSwitch(owner: FocusOwner, platformId: AccountPlatformId): void {
@@ -6684,8 +6789,32 @@ export class SessionRuntime {
   }
 
   async refreshFromSidebar(): Promise<Conversation[]> {
+    const entry = this.activeEmbed()
     const scraped = await this.embed.scrapeConversations()
-    if (scraped.length > 0) this.options.store.upsertMany(scraped)
+    if (scraped.length > 0) {
+      let summaryChanged = false
+      const normalized = scraped.map((item) => {
+        const cleanTitle = normalizePlatformConversationTitle(entry.platform.id, item.title, entry.platform.label)
+        if (item.id === entry.conversationId) {
+          if (entry.title) return { ...item, title: entry.title }
+          if (cleanTitle) {
+            entry.title = cleanTitle
+            entry.ignoredStaleTitle = undefined
+            summaryChanged = true
+            return { ...item, title: cleanTitle }
+          }
+          return { ...item, title: '' }
+        }
+        const existingTitle = normalizePlatformConversationTitle(
+          entry.platform.id,
+          this.options.store.conversationTitle(item.id),
+          entry.platform.label
+        )
+        return { ...item, title: existingTitle || cleanTitle }
+      })
+      this.options.store.upsertMany(normalized)
+      if (summaryChanged) this.options.onSummaryChanged()
+    }
     return this.currentMachineConversations()
   }
 
@@ -7723,7 +7852,17 @@ export class SessionRuntime {
   }
   getGroupId(): string | null { return this._groupId }
   setGroupId(groupId: string | null): void {
-    if (this._groupId !== groupId) this.interruptGroupTurn(this.activeEmbed())
+    if (this._groupId !== groupId) {
+      this.groupSend = null
+      this.groupExecutionOwners.clear()
+      for (const entry of this.embeds.values()) {
+        entry.groupTimelineReply = undefined
+        entry.groupHandoffReply = undefined
+        this.interruptGroupTurn(entry)
+      }
+      this.clearGroupTask()
+      this.groupTurn = null
+    }
     this._groupId = groupId
     this.lastGroupPendingQuestionKey = groupId
       ? this.groupPendingQuestionKey(this.activeEmbed().embed?.getInterceptorStatus().pendingQuestion ?? null)
@@ -8002,7 +8141,9 @@ export class SessionRuntime {
       entry.embed?.setVisible(false)
     }
     const embed = this.loadEmbed(this.activePlatformId)
+    embed.setIdleBackgroundThrottling(false)
     if (!this.active) embed.setVisible(false)
+    this.refreshChatGptBackgroundRendering?.()
   }
   async sendGroupTurn(request: GroupTurnRequest): Promise<FocusSendOutcome> {
     if (this.disposed || this._groupId !== request.groupId || request.signal.aborted ||
@@ -8245,6 +8386,7 @@ export class SessionRuntime {
     if (entry && this.groupTask.entry !== entry) return
     this.groupTask = null
     this.options.onGroupTaskCleared?.()
+    this.refreshChatGptBackgroundRendering?.()
   }
 
   private continueGroupTaskFromUser(
@@ -8497,6 +8639,7 @@ export class SessionRuntime {
     if (turn?.entry !== entry) return
     this.groupTurn = null
     this.options.onGroupTurnStopped?.(turn.id, error)
+    this.refreshChatGptBackgroundRendering?.()
   }
 
   private groupExecutionOwner(): string {
@@ -8578,6 +8721,8 @@ export class SessionRuntime {
       entry.groupTimelineReply = undefined
       entry.groupHandoffReply = undefined
       entry.title = ''
+      entry.lastObservedTitle = undefined
+      entry.ignoredStaleTitle = undefined
       if (supportsPlatformAccounts(entry.platform.id)) {
         this.accountLocations(entry.platform.id).set(this.accountIdFor(entry.platform.id), homeUrl)
       }

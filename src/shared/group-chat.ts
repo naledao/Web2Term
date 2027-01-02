@@ -694,10 +694,12 @@ export function findGroupMentionRanges(
   agents: ReadonlyArray<Pick<GroupAgent, 'id' | 'name'>>
 ): GroupMentionRange[] {
   const source = String(text ?? '')
+  if (!source.includes('@')) return []
   const ranges: GroupMentionRange[] = []
+  let lowerSource: string | null = null
 
   const scan = (token: string, agentId: string | null, caseInsensitive = false): void => {
-    const haystack = caseInsensitive ? source.toLowerCase() : source
+    const haystack = caseInsensitive ? (lowerSource ?? (lowerSource = source.toLowerCase())) : source
     const needle = caseInsensitive ? '@' + token.toLowerCase() : '@' + token
     let from = 0
     while (from < haystack.length) {

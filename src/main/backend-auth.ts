@@ -1,11 +1,12 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { DEFAULT_BACKEND_URL, normalizeBackendUrl } from '../shared/backend-url'
 import { readBackendSettings, saveBackendSettings } from './backend-settings'
 import type { BackendSettings, BackendSettingsPatch } from './backend-settings'
-import type { BackendAuthResult, BackendAuthState, BackendLoginCodeDraft, BackendLoginDraft, BackendUser, Web2termDevice, Web2termDeviceDisconnectResult, Web2termDeviceRenameDraft } from '../shared/types'
+import type { BackendAuthResult, BackendAuthState, BackendAvatarUploadDraft, BackendAvatarUploadProgress, BackendLoginCodeDraft, BackendLoginDraft, BackendProfilePatch, BackendUser, Web2termDevice, Web2termDeviceDisconnectResult, Web2termDeviceRenameDraft } from '../shared/types'
+import type { softwareUploadWithProgress } from './software-network'
 import type { ConversationStore } from './db'
 
 const URL_KEY = 'backendUrl'
@@ -41,6 +42,7 @@ interface AuthDependencies {
   onLoginChanged?(): void
   onAuthStateChanged?(state: BackendAuthState): void
   request?: typeof fetch
+  uploadWithProgress?: typeof softwareUploadWithProgress
   now?: () => number
   log?: LoginLog
 }
@@ -349,6 +351,170 @@ export class BackendAuthService {
     } catch (error) {
       const failure = networkFailure(error)
       this.log.write({ event: 'device_disconnect_failed', category: failure.category, elapsedMs: this.now() - started })
+      return { ok: false, message: failure.message, logPath: this.log.path }
+    }
+  }
+
+  private applyUpdatedUser(credentials: BackendConnectionCredentials, expectedPublicId: string, user: BackendUser): BackendAuthState {
+    const saved = object(JSON.parse(this.dependencies.decrypt(this.store.getSetting(AUTH_KEY) ?? '')))
+    if (saved.accessToken !== credentials.accessToken || saved.backendUrl !== credentials.backendUrl || user.publicId !== expectedPublicId) {
+      return this.getState()
+    }
+    const secret = this.dependencies.encrypt(JSON.stringify({ ...saved, user }))
+    if (secret) {
+      this.store.setSettings({ [AUTH_KEY]: secret })
+      this.dependencies.onAuthStateChanged?.(this.getState())
+    }
+    return this.getState()
+  }
+
+  async updateProfile(patch: BackendProfilePatch): Promise<BackendAuthResult<BackendAuthState>> {
+    const started = this.now()
+    try {
+      const credentials = this.getConnectionCredentials()
+      const before = this.getState()
+      if (!credentials || !before.user) throw new AuthError('请先登录 Web2Term 账号。', 'login_required')
+
+      const payload: Record<string, unknown> = {}
+      if (patch?.nickname !== undefined) {
+        if (typeof patch.nickname !== 'string') throw new AuthError('昵称格式无效。', 'profile_invalid_nickname')
+        const nickname = patch.nickname.trim()
+        if (!nickname || [...nickname].length > 32 || /\p{Cc}/u.test(nickname)) {
+          throw new AuthError('昵称需为 1–32 个字符，不能包含换行或控制字符。', 'profile_invalid_nickname')
+        }
+        payload.nickname = nickname
+      }
+      if (patch?.clearAvatar === true) {
+        payload.clearAvatar = true
+      }
+      if (Object.keys(payload).length === 0) {
+        throw new AuthError('没有需要保存的修改。', 'profile_empty_update')
+      }
+
+      const response = await this.request(credentials.backendUrl.replace(/\/$/u, '') + '/api/user/me', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${credentials.accessToken}`
+        },
+        body: JSON.stringify(payload),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      })
+      const raw = await readBody(response)
+      if (response.status !== 200) {
+        if (response.status === 401) this.rejectCredentials(credentials)
+        let serverMessage = ''
+        try {
+          const body = object(JSON.parse(raw))
+          if (typeof body.message === 'string' && body.message.length <= 200) serverMessage = body.message
+        } catch { /* ignore */ }
+        const message = response.status === 401 ? '登录已失效，请重新登录。' :
+          response.status === 404 || response.status === 405 ? '当前后端尚未支持修改资料，请更新后端服务。' :
+          (serverMessage || '保存资料失败，请稍后重试。')
+        throw new AuthError(message, `profile_update_http_${response.status}`)
+      }
+      const user = readUser(JSON.parse(raw))
+      const state = this.applyUpdatedUser(credentials, before.user.publicId, user)
+      this.log.write({ event: 'profile_update_success', elapsedMs: this.now() - started })
+      return { ok: true, value: state, logPath: this.log.path }
+    } catch (error) {
+      const failure = networkFailure(error)
+      this.log.write({ event: 'profile_update_failed', category: failure.category, elapsedMs: this.now() - started })
+      return { ok: false, message: failure.message, logPath: this.log.path }
+    }
+  }
+
+  async uploadAvatar(
+    draft: BackendAvatarUploadDraft,
+    onProgress?: (progress: BackendAvatarUploadProgress) => void
+  ): Promise<BackendAuthResult<BackendAuthState>> {
+    const started = this.now()
+    try {
+      const credentials = this.getConnectionCredentials()
+      const before = this.getState()
+      if (!credentials || !before.user) throw new AuthError('请先登录 Web2Term 账号。', 'login_required')
+
+      const bytes = draft?.data instanceof Uint8Array ? draft.data : null
+      if (!bytes || bytes.byteLength === 0) throw new AuthError('请选择一张头像图片。', 'avatar_empty')
+      if (bytes.byteLength > 5 * 1024 * 1024) throw new AuthError('头像图片不能超过 5MB。', 'avatar_too_large')
+      const name = typeof draft.name === 'string' && draft.name.trim() ? draft.name.trim() : 'avatar.png'
+      const mimeType = typeof draft.mimeType === 'string' && draft.mimeType.trim() ? draft.mimeType.trim() : 'application/octet-stream'
+
+      const url = credentials.backendUrl.replace(/\/$/u, '') + '/api/user/me/avatar'
+      let status: number
+      let raw: string
+
+      if (this.dependencies.uploadWithProgress) {
+        const boundary = `----Web2TermAvatar${randomBytes(12).toString('hex')}`
+        const safeName = name.replace(/[\r\n]/g, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+        const safeMime = mimeType.replace(/[\r\n]/g, '') || 'application/octet-stream'
+        const body = Buffer.concat([
+          Buffer.from(
+            `--${boundary}\r\n` +
+            `Content-Disposition: form-data; name="file"; filename="${safeName}"\r\n` +
+            `Content-Type: ${safeMime}\r\n\r\n`,
+            'utf8'
+          ),
+          Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+          Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')
+        ])
+        const uploaded = await this.dependencies.uploadWithProgress(
+          url + '?stream=1',
+          {
+            Accept: 'application/x-ndjson, application/json',
+            Authorization: `Bearer ${credentials.accessToken}`,
+            'Content-Type': `multipart/form-data; boundary=${boundary}`
+          },
+          body,
+          ({ percent, phase }) => onProgress?.({ percent, phase }),
+          60_000,
+          MAX_RESPONSE_BYTES
+        )
+        status = uploaded.status
+        raw = uploaded.bodyText
+      } else {
+        const copy = new Uint8Array(bytes.byteLength)
+        copy.set(bytes)
+        const form = new FormData()
+        form.append('file', new Blob([copy.buffer], { type: mimeType }), name)
+        const response = await this.request(url, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${credentials.accessToken}`
+          },
+          body: form,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(60_000)
+        })
+        status = response.status
+        raw = await readBody(response)
+      }
+
+      if (status !== 200) {
+        if (status === 401) this.rejectCredentials(credentials)
+        let serverMessage = ''
+        try {
+          const body = object(JSON.parse(raw))
+          if (typeof body.message === 'string' && body.message.length <= 200) serverMessage = body.message
+        } catch { /* ignore */ }
+        const message = status === 401 ? '登录已失效，请重新登录。' :
+          status === 404 || status === 405 ? '当前后端尚未支持上传头像，请更新后端服务。' :
+          status === 413 ? '头像图片不能超过 5MB。' :
+          status === 503 ? (serverMessage || '后端尚未配置文件上传服务。') :
+          (serverMessage || '头像上传失败，请稍后重试。')
+        throw new AuthError(message, `avatar_upload_http_${status}`)
+      }
+      const user = readUser(JSON.parse(raw))
+      const state = this.applyUpdatedUser(credentials, before.user.publicId, user)
+      onProgress?.({ percent: 100, phase: 'processing' })
+      this.log.write({ event: 'avatar_upload_success', elapsedMs: this.now() - started })
+      return { ok: true, value: state, logPath: this.log.path }
+    } catch (error) {
+      const failure = networkFailure(error)
+      this.log.write({ event: 'avatar_upload_failed', category: failure.category, elapsedMs: this.now() - started })
       return { ok: false, message: failure.message, logPath: this.log.path }
     }
   }

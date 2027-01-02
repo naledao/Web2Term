@@ -639,10 +639,15 @@ export class GroupManager {
     this.archiving.add(groupId)
     try {
       await this.stopAllInGroup(groupId)
+      const agents = this.deps.store.listAgents(groupId)
       const memberSessionIds = this.deps.store.archiveGroup(groupId)
+      for (const agent of agents) {
+        this.activeReplyMessages.delete(agent.id)
+        this.activeTasks.delete(agent.id)
+        this.agentErrors.delete(agent.id)
+        this.commandWaitingReasons.delete(agent.sessionId)
+      }
       for (const sessionId of memberSessionIds) {
-        const agent = this.deps.store.getAgentBySessionId(sessionId)
-        if (agent) this.activeTasks.delete(agent.id)
         this.deps.archiveMemberSession(sessionId)
       }
       for (const [agentId, task] of this.activeTasks) {
@@ -661,6 +666,58 @@ export class GroupManager {
       this.deps.onSessionsChanged()
       this.deps.onGroupsChanged()
       return true
+    } finally {
+      this.archiving.delete(groupId)
+    }
+  }
+
+  async dissolveGroup(groupId: string): Promise<{ ok: boolean; releasedSessionIds: string[] }> {
+    const group = this.deps.store.getGroup(groupId)
+    if (!group || group.archivedAt !== null || this.archiving.has(groupId) || this.resetting.has(groupId)) {
+      return { ok: false, releasedSessionIds: [] }
+    }
+    this.assertGroupDirectoriesIdle(groupId)
+    for (const pending of this.changingAgentIdentities.values()) {
+      if (pending.groupId === groupId) throw new Error('请等待群成员切换平台或账号完成后再解散群聊。')
+    }
+    const agentsBeforeDissolve = this.deps.store.listAgents(groupId)
+    for (const agent of agentsBeforeDissolve) {
+      if (this.removingAgents.has(agent.id)) throw new Error('请等待成员移出操作完成后再解散群聊。')
+    }
+    this.archiving.add(groupId)
+    try {
+      await this.stopAllInGroup(groupId)
+      const agents = this.deps.store.listAgents(groupId)
+      const dissolved = this.deps.store.dissolveGroup(groupId)
+      if (!dissolved) return { ok: false, releasedSessionIds: [] }
+      for (const agent of agents) {
+        this.activeReplyMessages.delete(agent.id)
+        this.activeTasks.delete(agent.id)
+        this.agentErrors.delete(agent.id)
+      }
+      for (const sessionId of dissolved.memberSessionIds) {
+        const runtime = this.deps.getRuntime(sessionId)
+        runtime?.setGroupId(null)
+        this.deps.resourceLeaseCoordinator.releaseOwner(sessionId)
+        this.commandWaitingReasons.delete(sessionId)
+        this.clearQuestionStateForSession(sessionId)
+      }
+      for (const [agentId, task] of this.activeTasks) {
+        if (task.groupId === groupId) this.activeTasks.delete(agentId)
+      }
+      this.deliveries.delete(groupId)
+      this.relayCounters.delete(groupId)
+      this.relayDispatches.delete(groupId)
+      this.relayEpochs.delete(groupId)
+      this.typingEpochs.delete(groupId)
+      this.lastRoundRobinSpeaker.delete(groupId)
+      this.roleSyncUndos.delete(groupId)
+      this.syncNotices.delete(groupId)
+      this.clearQuestionStateForGroup(groupId)
+      this.cleanupBatchOutcomes(groupId)
+      this.deps.onSessionsChanged()
+      this.deps.onGroupsChanged()
+      return { ok: true, releasedSessionIds: dissolved.memberSessionIds }
     } finally {
       this.archiving.delete(groupId)
     }
@@ -1171,9 +1228,15 @@ export class GroupManager {
     const runtime = this.deps.getRuntime(removed.sessionId)
     runtime?.setGroupId(null)
     this.deps.resourceLeaseCoordinator.releaseOwner(removed.sessionId)
+    this.activeReplyMessages.delete(agentId)
     this.agentErrors.delete(agentId)
     this.activeTasks.delete(agentId)
+    this.commandWaitingReasons.delete(removed.sessionId)
+    if (this.lastRoundRobinSpeaker.get(removed.groupId) === agentId) {
+      this.lastRoundRobinSpeaker.delete(removed.groupId)
+    }
     this.clearQuestionStateForSession(removed.sessionId)
+    this.pruneDeliveries(removed.groupId)
     const remainingAgents = this.deps.store.listAgents(removed.groupId)
     const knownNames = collectKnownMemberNames(remainingAgents, [
       { id: '', kind: 'removed', agentId: current.id, name: current.name, platformId: current.platformId, createdAt: 0 }

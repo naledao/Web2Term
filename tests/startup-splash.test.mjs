@@ -12,7 +12,8 @@ const source = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'u
 const ast = ts.createSourceFile('index.ts', source, ts.ScriptTarget.ES2022, true)
 const names = [
   'createSplashWindow', 'armSplashFallback', 'closeSplashWindow', 'destroySplashWindow',
-  'showManagerWhenReady', 'startApplication', 'handleStartupFailure', 'handleSecondInstance', 'applyAppTheme'
+  'showManagerWhenReady', 'focusManagerWindow', 'waitForManagerPaint', 'onWorkspacePainted', 'managerPaintReady',
+  'isManagerEvent', 'startApplication', 'handleStartupFailure', 'handleSecondInstance', 'applyAppTheme'
 ]
 const code = names.map(name => {
   const declaration = ast.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name)
@@ -45,6 +46,7 @@ test('desktop presence survives a cancelled quit and disconnects when windows fi
     desktopCoordinator: inactiveService, desktopWindows: inactiveService, desktopObservations: inactiveService,
     windowsApps: inactiveService, windowsHelper: inactiveService, web2termConnection: null, windowsAgent: null,
     portableWorkspace: () => ({}), webContents: { getAllWebContents: () => [] }, portablePartitions: new Set(),
+    groupAgentAssistant: null, communityChat: null, communityChatWindow: null,
     destroySplashWindow() {}, tray: null, store: null
   }
   const code = handlers.map(handler => handler.getText(ast)).join('\n')
@@ -109,7 +111,8 @@ function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) 
   }
   const context = {
     Error, BrowserWindow: Window, join, __dirname: '/app/out/main', isDev: !packaged,
-    process: { platform: 'win32' }, runtimes: new Map(), nacosViews: new Map(),
+    process: { platform: 'win32', env: {} }, runtimes: new Map(), nacosViews: new Map(),
+    groupAgentAssistant: null, maybeShowFailedUpdateDialog() {},
     nativeTheme: { themeSource: dark ? 'dark' : 'light', get shouldUseDarkColors() { return this.themeSource === 'dark' } },
     settings: { theme: 'light', appearance: { palette: 'mist' } },
     readStartupTheme: path => { themeReads.push(path); return savedTheme },
@@ -120,10 +123,10 @@ function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) 
     appDialogs: { show: async (_owner, { message, detail }) => { events.push(['dialog', message, detail]); return 0 } },
     Date: { now: () => now }, APP_NAME: 'Web2Term',
     SPLASH_WIDTH: 380, SPLASH_HEIGHT: 264, SPLASH_FIRST_PAINT_MAX_MS: 3000,
-    SPLASH_MIN_VISIBLE_MS: 3000, SPLASH_MAX_MS: 20000,
+    SPLASH_MIN_VISIBLE_MS: 3000, SPLASH_MAX_MS: 20000, WORKSPACE_PAINT_MAX_MS: 40000,
     splashWindow: null, splashClosing: false, splashReady: false, splashShownAt: null,
     splashCloseRequested: false, splashFallbackTimer: null, splashCloseTimer: null, splashFirstPaint: null,
-    quitting: false, applicationReady: false, managerReadyToShow: false, managerWindow: null,
+    quitting: false, portableTrialStarting: false, applicationReady: false, managerStartup: null, managerWindow: null,
     currentSessionId: null, markSessionViewed() {},
     setTimeout: (callback, delay) => schedule(callback, delay),
     clearTimeout: id => timers.delete(id),
@@ -147,12 +150,18 @@ function fixture({ packaged = false, dark = false, savedTheme = 'light' } = {}) 
     }
     now = until
   }
-  function prepareManager() {
-    context.managerWindow = {
+  function prepareManager({ native = true, painted = true } = {}) {
+    const webContents = { mainFrame: {} }
+    const manager = context.managerWindow = Object.assign(new EventEmitter(), {
+      webContents,
       isDestroyed: () => false, isMinimized: () => false,
-      maximize() {}, show: () => events.push('manager-shown'), focus() {}
-    }
-    context.managerReadyToShow = true
+      maximize: () => events.push('manager-maximized'), show: () => events.push('manager-shown'), focus() {}
+    })
+    const paint = () => actions.onWorkspacePainted({ sender: webContents, senderFrame: webContents.mainFrame })
+    actions.waitForManagerPaint(manager)
+    if (native) manager.emit('ready-to-show')
+    if (painted) paint()
+    return { manager, paint }
   }
   return { actions, context, events, windows, timers, advance, prepareManager, themeReads }
 }
@@ -266,12 +275,96 @@ test('the chat-load timeout starts when armed after workspace creation', async (
   app.prepareManager()
   app.actions.armSplashFallback()
   app.actions.armSplashFallback()
-  assert.equal(app.timers.size, 1)
+  assert.equal(app.timers.size, 2, 'one chat deadline and one workspace deadline')
   app.advance(19999)
   assert.equal(app.context.splashClosing, false)
   app.advance(241)
   assert.equal(app.windows[0].isDestroyed(), true)
   assert.equal(app.events.includes('manager-shown'), true)
+  assert.equal(app.timers.size, 0)
+})
+
+test('a slow workspace stays hidden after both the embed signal and the 20s chat deadline', async () => {
+  const app = fixture()
+  const starting = app.actions.startApplication()
+  app.windows[0].emit('ready-to-show')
+  await starting
+  const { manager, paint } = app.prepareManager({ painted: false })
+  app.actions.armSplashFallback()
+  app.actions.closeSplashWindow()
+  app.advance(25200)
+  app.actions.focusManagerWindow()
+  app.actions.onWorkspacePainted({ sender: manager.webContents, senderFrame: {} })
+  app.actions.onWorkspacePainted({ sender: {}, senderFrame: manager.webContents.mainFrame })
+  assert.equal(app.windows[0].isDestroyed(), false)
+  assert.equal(app.events.includes('manager-maximized'), false)
+  assert.equal(app.events.includes('manager-shown'), false)
+  paint()
+  paint()
+  assert.equal(app.windows[0].isDestroyed(), true)
+  assert.equal(app.events.filter(event => event === 'manager-shown').length, 1)
+  assert.equal(app.timers.size, 0)
+  app.actions.focusManagerWindow()
+  assert.equal(app.events.filter(event => event === 'manager-shown').length, 2)
+})
+
+test('the chat deadline alone cannot expose an unpainted workspace', async () => {
+  const app = fixture()
+  const starting = app.actions.startApplication()
+  app.windows[0].emit('ready-to-show')
+  await starting
+  const { paint } = app.prepareManager({ painted: false })
+  app.actions.armSplashFallback()
+  app.advance(21000)
+  assert.equal(app.windows[0].isDestroyed(), false)
+  paint()
+  assert.equal(app.events.includes('manager-shown'), true)
+  assert.equal(app.timers.size, 0)
+})
+
+test('without a splash, activation still waits for workspace paint and honors the current theme', () => {
+  const app = fixture()
+  const { manager, paint } = app.prepareManager({ painted: false })
+  manager.setBackgroundColor = color => { manager.backgroundColor = color }
+  manager.setTitleBarOverlay = () => {}
+  app.context.managerTitleBarOverlay = () => ({})
+  for (const [theme, color] of [['dark', '#0b0e14'], ['light', '#ffffff']]) {
+    app.actions.applyAppTheme(theme)
+    assert.equal(manager.backgroundColor, color)
+    app.actions.focusManagerWindow()
+  }
+  assert.equal(app.events.includes('manager-shown'), false)
+  paint()
+  assert.equal(app.events.includes('manager-shown'), true)
+  assert.equal(app.timers.size, 0)
+})
+
+test('a workspace paint before native readiness keeps the splash until both are ready', async () => {
+  const app = fixture()
+  const starting = app.actions.startApplication()
+  app.windows[0].emit('ready-to-show')
+  await starting
+  const { manager } = app.prepareManager({ native: false })
+  app.actions.closeSplashWindow()
+  app.advance(4000)
+  assert.equal(app.windows[0].isDestroyed(), false)
+  manager.emit('ready-to-show')
+  assert.equal(app.events.includes('manager-shown'), true)
+  assert.equal(app.timers.size, 0)
+})
+
+test('a missing workspace signal has a bounded fallback and late signals never refocus the window', async () => {
+  const app = fixture()
+  const starting = app.actions.startApplication()
+  app.windows[0].emit('ready-to-show')
+  await starting
+  const { paint } = app.prepareManager({ painted: false })
+  app.actions.armSplashFallback()
+  app.advance(39999)
+  assert.equal(app.windows[0].isDestroyed(), false)
+  app.advance(1)
+  paint()
+  assert.equal(app.events.filter(event => event === 'manager-shown').length, 1)
   assert.equal(app.timers.size, 0)
 })
 

@@ -6644,7 +6644,7 @@
     if (!injection.prefix) {
       // Skipping the prefix must still capture images, publish the user turn and arm
       // the next reply. Synthetic Enter/click events bypass this handler above.
-      if (draft !== text && (!insertText(element, text) || collapse(readComposer(element)) !== collapse(text))) {
+      if (draft !== text && !insertText(element, text)) {
         state.programmatic = false
         discardUserImageCapture(attachmentToken)
         report({ event: 'inject-failed' })
@@ -6655,6 +6655,26 @@
         text, 0, false, null,
         Date.now() + SEND_ATTEMPT_BUDGET_MS, 0,
         Date.now() + SEND_BUTTON_GRACE_MS, attachmentToken, sendContext
+      )
+      return true
+    }
+
+    // Rewriting a very large multi-line draft in a contenteditable editor (ProseMirror/Quill)
+    // via document.execCommand('insertText') can freeze the webpage renderer for tens of seconds.
+    // When the draft is already clean user text above the safe threshold, submit it as-is instead.
+    const isContentEditable = element.tagName !== 'TEXTAREA' && element.tagName !== 'INPUT'
+    if (isContentEditable && draft === text && text.length > 50_000) {
+      showSendBlockNotice('正文超过 50,000 字符，为避免网页卡死本轮未自动注入终端提示词，已按原文发送。建议超大文本以附件发送。', 6000)
+      submitWithRetry(
+        text,
+        0,
+        false,
+        null,
+        Date.now() + SEND_ATTEMPT_BUDGET_MS,
+        0,
+        Date.now() + SEND_BUTTON_GRACE_MS,
+        attachmentToken,
+        { taskPromptGeneration: sendContext.taskPromptGeneration, promptInjected: false }
       )
       return true
     }
@@ -6671,17 +6691,8 @@
      * Composing first and writing once makes both mechanisms behave the same way.
      */
     const composed = injection.prefix + USER_TEXT_SENTINEL + text
-    const wrote = insertText(element, composed)
-
-    /*
-     * Verify, rather than assume.
-     *
-     * A REPLACE that silently did not take leaves the composer holding something other than
-     * what we composed. Submitting then would send the wrong text — and `hasPrefix` would keep
-     * failing, so every later keystroke would inject again. That is exactly how the injected
-     * counter reached four figures while nothing was actually sent.
-     */
-    const verified = wrote && collapse(readComposer(element)) === collapse(composed)
+    // writeComposer already verifies composerMatches(element, composed); avoid a second innerText reflow.
+    const verified = insertText(element, composed)
 
     if (!verified) {
       /*

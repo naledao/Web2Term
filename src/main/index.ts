@@ -61,6 +61,7 @@ import { BackendAuthService } from './backend-auth'
 import { ReleaseNotesService } from './release-notes'
 import { DeepSeekModelService } from './deepseek-model'
 import { FeedbackService } from './feedback'
+import { CommunityChatService } from './community-chat'
 import { AccountTerminalNotesService } from './account-terminal-notes'
 import type { AccountTerminalNoteImport } from '../shared/account-terminal-notes'
 import { TerminalNoteSync } from './terminal-note-sync'
@@ -69,7 +70,7 @@ import { AdminService } from './admin'
 import { DEFAULT_SOFTWARE_PROXY, normalizeSoftwareProxy, readSoftwareProxy } from '../shared/software-proxy'
 import { normalizeConnectionProxy } from '../shared/connection-proxy'
 import { COOKIE_IMPORT_TASK_MESSAGE, MODEL_PROXY_TASK_MESSAGE } from '../shared/operation-block'
-import { applySoftwareProxy, createSoftwareSocket, softwareFetch } from './software-network'
+import { applySoftwareProxy, createSoftwareSocket, softwareFetch, softwareUploadWithProgress } from './software-network'
 import { DesktopPresence } from './desktop-presence'
 import { QqMailService } from './qq-mail'
 import { verifyQqMailConnection, sendQqMailNotification } from './qq-mail-transport'
@@ -258,6 +259,7 @@ function readDefaultChatView(value: string | null): 'original' | 'local' | 'focu
 let managerWindow: BrowserWindow | null = null
 /** Role-gated administration window; only administrator accounts can open it. */
 let adminWindow: BrowserWindow | null = null
+let communityChatWindow: BrowserWindow | null = null
 let quitAfterAdminClose = false
 let applicationReady = false
 let computerUseOverlayWindow: BrowserWindow | null = null
@@ -275,6 +277,7 @@ let store: ConversationStore | null = null
 let scheduledTasks: ScheduledTasks | null = null
 let backendAuth: BackendAuthService | null = null
 let desktopPresence: DesktopPresence | null = null
+let communityChat: CommunityChatService | null = null
 let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
@@ -323,6 +326,7 @@ function setBackendUrlState(backendUrl: string): void {
   settings = { ...settings, backendUrl }
   if (changed) {
     desktopPresence?.setBackendUrl(backendUrl)
+    communityChat?.credentialsChanged()
     invalidateReleaseNotes()
     invalidateDeepSeekModel()
   }
@@ -549,7 +553,12 @@ let splashCloseRequested = false
 let splashFallbackTimer: ReturnType<typeof setTimeout> | null = null
 let splashCloseTimer: ReturnType<typeof setTimeout> | null = null
 let splashFirstPaint: Promise<void> | null = null
-let managerReadyToShow = false
+let managerStartup: {
+  nativeReady: boolean
+  workspacePainted: boolean
+  expired: boolean
+  timer: ReturnType<typeof setTimeout>
+} | null = null
 
 const SPLASH_WIDTH = 380
 const SPLASH_HEIGHT = 264
@@ -566,6 +575,9 @@ const SPLASH_MIN_VISIBLE_MS = 3_000
  * it outlives the thing it is covering.
  */
 const SPLASH_MAX_MS = 20_000
+// A slow local renderer can outlast the embedded page deadline. Bound that
+// wait separately in case the preload or workspace never sends its signal.
+const WORKSPACE_PAINT_MAX_MS = 40_000
 
 const COMPUTER_USE_OVERLAY_WIDTH = 720
 const COMPUTER_USE_OVERLAY_HEIGHT = 160
@@ -701,24 +713,57 @@ function createComputerUseOverlay(parent: BrowserWindow): void {
   hideComputerUseOverlay()
 }
 
-function showManagerWhenReady(): void {
-  if (quitting || portableTrialStarting || !managerReadyToShow || !managerWindow || managerWindow.isDestroyed()) return
-  /*
-   * The splash is still up, so the main window must stay hidden. Do NOT clear
-   * managerReadyToShow here: the flag is the record that the window is ready to be
-   * revealed, and it has to survive until the splash is actually gone.
-   */
-  if (splashWindow && !splashClosing) return
-  managerReadyToShow = false
-  /*
-   * Focus here rather than at every call site: the splash has just disappeared, and the
-   * user's next action is aimed at the window underneath it.
-   */
+// Tray activation, a second launch and session selection must not bypass the
+// first-paint wait, including when the splash itself failed to load.
+function focusManagerWindow(): void {
+  if (quitting || portableTrialStarting || managerStartup || splashWindow || splashClosing || !managerWindow || managerWindow.isDestroyed()) return
   if (managerWindow.isMinimized()) managerWindow.restore()
-  // Maximize on the initial reveal, after the splash has finished closing.
-  managerWindow.maximize()
   managerWindow.show()
   managerWindow.focus()
+}
+
+function waitForManagerPaint(window: BrowserWindow): void {
+  managerStartup = {
+    nativeReady: false,
+    workspacePainted: false,
+    expired: false,
+    timer: setTimeout(() => {
+      if (!managerStartup || managerWindow !== window || quitting) return
+      console.warn('[splash] workspace first-frame deadline reached; revealing the loading view')
+      managerStartup.expired = true
+      closeSplashWindow(true)
+      showManagerWhenReady()
+    }, WORKSPACE_PAINT_MAX_MS)
+  }
+  window.once('ready-to-show', () => {
+    if (!managerStartup || managerWindow !== window) return
+    managerStartup.nativeReady = true
+    showManagerWhenReady()
+  })
+}
+
+function onWorkspacePainted(event: IpcMainEvent): void {
+  if (!managerStartup || !isManagerEvent(event) || managerStartup.workspacePainted) return
+  managerStartup.workspacePainted = true
+  console.info('[splash] workspace first frame ready')
+  showManagerWhenReady()
+}
+
+function managerPaintReady(): boolean {
+  return !!managerStartup && (managerStartup.expired || (managerStartup.nativeReady && managerStartup.workspacePainted))
+}
+
+function showManagerWhenReady(): void {
+  if (quitting || portableTrialStarting || splashClosing || !managerStartup || !managerPaintReady() || !managerWindow || managerWindow.isDestroyed()) return
+  if (splashWindow) {
+    if (splashCloseRequested) closeSplashWindow()
+    return
+  }
+  clearTimeout(managerStartup.timer)
+  managerStartup = null
+  // Maximizing can itself show a hidden window on Windows.
+  managerWindow.maximize()
+  focusManagerWindow()
 }
 
 function createSplashWindow(): Promise<void> {
@@ -839,8 +884,8 @@ function armSplashFallback(): void {
   splashFallbackTimer = setTimeout(() => {
     splashFallbackTimer = null
     if (splashClosing) return
-    console.warn('[splash] the chat view never reported a finished load; closing on the fallback timer')
-    closeSplashWindow(true)
+    if (!splashCloseRequested) console.warn('[splash] chat load timed out; waiting only for the workspace')
+    closeSplashWindow()
   }, SPLASH_MAX_MS)
 }
 
@@ -864,14 +909,14 @@ function closeSplashWindow(force = false): void {
   // animation disappear completely.
   if (!force) {
     splashCloseRequested = true
-    if (!splashReady || splashShownAt === null) return
+    if (!splashReady || splashShownAt === null || !managerPaintReady()) return
 
     const remaining = SPLASH_MIN_VISIBLE_MS - (Date.now() - splashShownAt)
     if (remaining > 0) {
       if (!splashCloseTimer) {
         splashCloseTimer = setTimeout(() => {
           splashCloseTimer = null
-          closeSplashWindow(true)
+          closeSplashWindow()
         }, remaining)
       }
       return
@@ -907,6 +952,8 @@ function closeSplashWindow(force = false): void {
  * moment to negotiate.
  */
 function destroySplashWindow(): void {
+  if (managerStartup) clearTimeout(managerStartup.timer)
+  managerStartup = null
   if (splashFallbackTimer) {
     clearTimeout(splashFallbackTimer)
     splashFallbackTimer = null
@@ -1060,8 +1107,9 @@ function applyAppTheme(theme: AppTheme): void {
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0b0e14' : '#ffffff')
   }
-  if (process.platform !== 'darwin' && managerWindow && !managerWindow.isDestroyed()) {
-    managerWindow.setTitleBarOverlay(managerTitleBarOverlay(theme))
+  if (managerWindow && !managerWindow.isDestroyed()) {
+    managerWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0b0e14' : '#ffffff')
+    if (process.platform !== 'darwin') managerWindow.setTitleBarOverlay(managerTitleBarOverlay(theme))
   }
 
   console.info(
@@ -1114,6 +1162,7 @@ function migrateThemeBackgroundHistory(targetStore: ConversationStore): void {
 function syncAuxiliaryAppearance(): void {
   appDialogs.syncAppearance()
   if (adminWindow && !adminWindow.isDestroyed()) adminWindow.webContents.send(IpcChannels.appearanceChanged, windowAppearance())
+  if (communityChatWindow && !communityChatWindow.isDestroyed()) communityChatWindow.webContents.send(IpcChannels.appearanceChanged, windowAppearance())
 }
 
 function syncSystemTheme(): void {
@@ -1322,11 +1371,7 @@ function openSessionBackgroundTasks(sessionId: string): boolean {
   workspaceBackgroundTasksFocus = { sessionId, nonce: ++backgroundTasksFocusSeq }
   if (currentSessionId === sessionId) {
     broadcastWorkspaceState()
-    if (managerWindow && !managerWindow.isDestroyed()) {
-      if (managerWindow.isMinimized()) managerWindow.restore()
-      managerWindow.show()
-      managerWindow.focus()
-    }
+    focusManagerWindow()
     return true
   }
   return selectSession(sessionId)
@@ -1392,12 +1437,7 @@ function showEmptyWorkspace(): boolean {
   broadcastWorkspaceState()
   // No embedded page will load in an empty workspace, so it cannot close the splash.
   closeSplashWindow()
-  if (splashWindow || splashClosing) showManagerWhenReady()
-  else if (managerWindow && !managerWindow.isDestroyed()) {
-    if (managerWindow.isMinimized()) managerWindow.restore()
-    managerWindow.show()
-    managerWindow.focus()
-  }
+  focusManagerWindow()
   return true
 }
 
@@ -1446,15 +1486,7 @@ function selectGroup(groupId: string, agentSessionId: string | null = null): boo
   persistWorkspaceState()
   broadcastWorkspaceState()
   broadcastGroupSnapshot(groupId)
-  if (managerWindow && !managerWindow.isDestroyed()) {
-    if (splashWindow) {
-      showManagerWhenReady()
-    } else {
-      if (managerWindow.isMinimized()) managerWindow.restore()
-      managerWindow.show()
-      managerWindow.focus()
-    }
-  }
+  focusManagerWindow()
   return true
 }
 
@@ -1477,26 +1509,7 @@ function selectSession(id: string, openSshDialog = false): boolean {
   if (managerWindow?.isFocused()) markSessionViewed(id)
   persistWorkspaceState()
   broadcastWorkspaceState()
-  if (managerWindow && !managerWindow.isDestroyed()) {
-    /*
-     * Two different situations reach this line, and they need different handling.
-     *
-     * During startup the splash is still up, so a bare show() here would put the main
-     * window on screen mid-animation - the exact flash this whole mechanism exists to
-     * avoid. Defer to showManagerWhenReady, which reveals it once the splash is gone.
-     *
-     * After startup (the user picked a session from the tray, or switched sessions) there
-     * is no splash and this must stay an immediate show-and-focus, or the window would
-     * appear to ignore the click.
-     */
-    if (splashWindow) {
-      showManagerWhenReady()
-    } else {
-      if (managerWindow.isMinimized()) managerWindow.restore()
-      managerWindow.show()
-      managerWindow.focus()
-    }
-  }
+  focusManagerWindow()
   return true
 }
 
@@ -2023,9 +2036,7 @@ async function exitPortableWorkspace(): Promise<void> {
 function createManagerWindow(): void {
   if (quitting) return
   if (managerWindow && !managerWindow.isDestroyed()) {
-    if (managerWindow.isMinimized()) managerWindow.restore()
-    managerWindow.show()
-    managerWindow.focus()
+    focusManagerWindow()
     return
   }
 
@@ -2043,7 +2054,7 @@ function createManagerWindow(): void {
     titleBarStyle: 'hidden',
     titleBarOverlay: managerTitleBarOverlay(nativeTheme.shouldUseDarkColors ? 'dark' : 'light'),
     autoHideMenuBar: true,
-    backgroundColor: '#0b0e14',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b0e14' : '#ffffff',
     icon: windowIconPath,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -2055,15 +2066,8 @@ function createManagerWindow(): void {
   })
   configureWindowsAppDetails(window, !!portableWorkspace())
   managerWindow = window
+  waitForManagerPaint(window)
   createComputerUseOverlay(window)
-  managerReadyToShow = false
-  window.once('ready-to-show', () => {
-    managerReadyToShow = true
-    // Keep the main window completely hidden while the separate, frameless splash
-    // window is visible. This prevents its native title bar from flashing first.
-    // Reveal it only after the splash's close has completed.
-    if (!splashWindow && !splashClosing) showManagerWhenReady()
-  })
   window.on('close', (event) => {
     if (quitting) return
     event.preventDefault()
@@ -2087,7 +2091,8 @@ function createManagerWindow(): void {
     // The console view is a child of THIS window, so it dies with it; dropping the
     // reference keeps a destroyed WebContentsView from being reused after a reopen.
     nacosViews.clear()
-    managerReadyToShow = false
+    if (managerStartup) clearTimeout(managerStartup.timer)
+    managerStartup = null
     managerWindow = null
   })
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -2107,6 +2112,58 @@ function createManagerWindow(): void {
 
 function isAdminEvent(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
   return Boolean(adminWindow && !adminWindow.isDestroyed() && event.sender === adminWindow.webContents && event.senderFrame === event.sender.mainFrame)
+}
+
+function isCommunityChatEvent(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  return Boolean(communityChatWindow && !communityChatWindow.isDestroyed() && event.sender === communityChatWindow.webContents && event.senderFrame === event.sender.mainFrame)
+}
+
+function openCommunityChatWindow(): void {
+  if (communityChatWindow && !communityChatWindow.isDestroyed()) {
+    if (communityChatWindow.isMinimized()) communityChatWindow.restore()
+    communityChatWindow.show()
+    communityChatWindow.focus()
+    return
+  }
+  const theme = settings.theme === 'dark' ? 'dark' : 'light'
+  const window = new BrowserWindow({
+    width: 880,
+    height: 740,
+    minWidth: 580,
+    minHeight: 480,
+    title: `${APP_NAME} 交流群`,
+    show: false,
+    autoHideMenuBar: true,
+    backgroundColor: theme === 'dark' ? '#0b0b0b' : '#f5f7fb',
+    icon: app.isPackaged ? join(process.resourcesPath, 'tray-icon.png') : join(app.getAppPath(), 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: false,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  configureWindowsAppDetails(window, !!portableWorkspace())
+  communityChatWindow = window
+  window.once('ready-to-show', () => window.show())
+  window.on('closed', () => {
+    if (communityChatWindow === window) communityChatWindow = null
+  })
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  window.webContents.on('will-navigate', (event, url) => {
+    if (url !== window.webContents.getURL()) {
+      event.preventDefault()
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    }
+  })
+  const { palette, largeText, transparency } = windowAppearance()
+  const query = { theme, palette, largeText: String(largeText), transparency: String(transparency) }
+  window.webContents.on('did-finish-load', syncAuxiliaryAppearance)
+  if (rendererDevServerUrl) void window.loadURL(`${rendererDevServerUrl.replace(/\/$/u, '')}/chat.html?${new URLSearchParams(query)}`)
+  else void window.loadFile(join(__dirname, '../renderer/chat.html'), { query })
 }
 
 function closeAdminWindow(): void {
@@ -2407,6 +2464,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IpcChannels.managerSessionsList, (event): ManagedSessionSummary[] =>
     fromManager(event) ? managedSessions() : []
   )
+  ipcMain.on(IpcChannels.workspacePainted, onWorkspacePainted)
   ipcMain.handle(IpcChannels.workspaceGetState, (event): WorkspaceState =>
     fromManager(event) ? workspaceState() : { view: 'manager', sessionId: null, windowVisible: false, openSshDialog: false }
   )
@@ -2608,6 +2666,17 @@ function registerIpcHandlers(): void {
     broadcastArchivedGroups()
     return archived
   })
+  ipcMain.handle(IpcChannels.groupDissolve, async (event, groupId: string) => {
+    if (!fromManager(event) || !groupManager) return false
+    const id = String(groupId)
+    const result = await groupManager.dissolveGroup(id)
+    if (result.ok && currentGroupId === id) {
+      const firstReleased = result.releasedSessionIds.find(sessionId => runtimes.has(sessionId) && !runtimes.get(sessionId)?.getGroupId())
+      if (firstReleased) selectSession(firstReleased)
+      else showWorkspaceManager()
+    }
+    return result.ok
+  })
   ipcMain.handle(IpcChannels.groupsArchivedList, event =>
     fromManager(event) ? groupManager?.listArchivedSummaries() ?? [] : [])
   ipcMain.handle(IpcChannels.groupUnarchive, (event, groupId: string) => {
@@ -2632,7 +2701,13 @@ function registerIpcHandlers(): void {
   })
   ipcMain.handle(IpcChannels.groupAddExistingSession, (event, groupId: string, sessionId: string, options?: { name?: string; color?: string; rolePrompt?: string }) => {
     if (!fromManager(event) || !groupManager) throw new Error('群聊服务不可用。')
-    return groupManager.addExistingSessionToGroup(String(groupId), String(sessionId), options)
+    const targetGroupId = String(groupId)
+    const targetSessionId = String(sessionId)
+    const agent = groupManager.addExistingSessionToGroup(targetGroupId, targetSessionId, options)
+    if (currentGroupId === null && currentSessionId === targetSessionId) {
+      selectGroup(targetGroupId, targetSessionId)
+    }
+    return agent
   })
   ipcMain.handle(IpcChannels.groupAddPlatformAccount, (event, platformId: unknown, label: unknown) => serializeAccountOperation(async () => {
     if (!fromManager(event) || event.senderFrame !== event.sender.mainFrame || !store || typeof platformId !== 'string' || !supportsPlatformAccounts(platformId)) {
@@ -4001,10 +4076,34 @@ function registerIpcHandlers(): void {
   const deniedFeedback = { ok: false as const, message: '反馈仅供主窗口使用。' }
   ipcMain.handle(IpcChannels.feedbackSubmit, (event, draft: unknown) => isManagerEvent(event) ? feedback.submit(draft) : deniedFeedback)
   ipcMain.handle(IpcChannels.feedbackList, (event, request) => isManagerEvent(event) ? feedback.list(request) : deniedFeedback)
+  const deniedChat = { ok: false as const, message: '群聊接口仅供群聊窗口使用。' }
+  const emptyBadge = { unreadCount: 0, onlineUsers: 0, connectionStatus: 'disconnected' as const }
+  ipcMain.handle(IpcChannels.communityChatOpen, (event) => {
+    if (!isManagerEvent(event)) return
+    openCommunityChatWindow()
+  })
+  ipcMain.handle(IpcChannels.communityChatBadge, (event) =>
+    isManagerEvent(event) || isCommunityChatEvent(event) ? communityChat?.getBadgeState() ?? emptyBadge : emptyBadge)
+  ipcMain.handle(IpcChannels.communityChatRoom, (event) =>
+    isCommunityChatEvent(event) || isManagerEvent(event) ? communityChat?.getRoomOverview() ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatMessages, (event, query) =>
+    isCommunityChatEvent(event) ? communityChat?.listMessages(query) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatSync, (event, query) =>
+    isCommunityChatEvent(event) ? communityChat?.syncMessages(query) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatUpload, (event, files) =>
+    isCommunityChatEvent(event) ? communityChat?.uploadAttachments(files) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatSend, (event, draft) =>
+    isCommunityChatEvent(event) ? communityChat?.sendMessage(draft) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatDelete, (event, request) =>
+    isCommunityChatEvent(event) ? communityChat?.deleteMessage(request) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatRestore, (event, messageId) =>
+    isCommunityChatEvent(event) ? communityChat?.restoreMessage(messageId) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatRead, (event, lastReadMessageId) =>
+    isCommunityChatEvent(event) ? communityChat?.markRead(lastReadMessageId) ?? deniedChat : deniedChat)
   const deniedAdmin = { ok: false as const, message: '管理接口仅供管理后台窗口使用。' }
   ipcMain.handle(IpcChannels.backendAuthRefresh, async (event) => {
     const signedOut = { backendUrl: '', status: 'signed-out' as const, user: null, expiresAt: null }
-    if (!isManagerEvent(event) || !backendAuth) return signedOut
+    if ((!isManagerEvent(event) && !isCommunityChatEvent(event)) || !backendAuth) return signedOut
     return backendAuth.refreshProfile()
   })
   ipcMain.handle(IpcChannels.adminOpen, async (event): Promise<boolean> => {
@@ -4076,6 +4175,7 @@ function registerIpcHandlers(): void {
       store.setSetting(SETTING_SOFTWARE_PROXY, softwareProxy)
       settings = { ...settings, softwareProxy }
       desktopPresence?.reconnect()
+      communityChat?.reconnect()
       invalidateReleaseNotes()
     }
     const nextAppearance = patch?.appearance ?? (patch?.theme === 'light' || patch?.theme === 'dark'
@@ -4180,8 +4280,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle(WINDOWS_AGENT_GET, event => canUseBackendAuth(event) ? windowsAgent?.getState() ?? EMPTY_WINDOWS_AGENT : EMPTY_WINDOWS_AGENT)
   ipcMain.handle(WINDOWS_AGENT_SET_ENABLED, (event, enabled: unknown) =>
     canUseBackendAuth(event) && typeof enabled === 'boolean' ? windowsAgent?.setEnabled(enabled) ?? EMPTY_WINDOWS_AGENT : EMPTY_WINDOWS_AGENT)
+  const canUseChatAuth = (event: IpcMainInvokeEvent): boolean => canUseBackendAuth(event) || isCommunityChatEvent(event)
   ipcMain.handle(IpcChannels.backendAuthGet, (event) => {
-    if (!canUseBackendAuth(event) || !backendAuth) return { backendUrl: '', status: 'signed-out', user: null, expiresAt: null }
+    if (!canUseChatAuth(event) || !backendAuth) return { backendUrl: '', status: 'signed-out', user: null, expiresAt: null }
     return backendAuth.getState()
   })
   ipcMain.handle(IpcChannels.backendAuthLogout, (event) => {
@@ -4189,12 +4290,24 @@ function registerIpcHandlers(): void {
     return backendAuth.logout()
   })
   ipcMain.handle(IpcChannels.backendLoginCode, (event, draft: BackendLoginCodeDraft) => {
-    if (!canUseBackendAuth(event) || !backendAuth) return { ok: false, message: '当前窗口无法发起后端登录。', logPath: null }
+    if (!canUseChatAuth(event) || !backendAuth) return { ok: false, message: '当前窗口无法发起后端登录。', logPath: null }
     return backendAuth.sendCode(draft)
   })
   ipcMain.handle(IpcChannels.backendLogin, (event, draft: BackendLoginDraft) => {
-    if (!canUseBackendAuth(event) || !backendAuth) return { ok: false, message: '当前窗口无法发起后端登录。', logPath: null }
+    if (!canUseChatAuth(event) || !backendAuth) return { ok: false, message: '当前窗口无法发起后端登录。', logPath: null }
     return backendAuth.login(draft)
+  })
+  ipcMain.handle(IpcChannels.backendProfileUpdate, (event, patch) => {
+    if (!canUseChatAuth(event) || !backendAuth) return { ok: false, message: '当前窗口无法修改账号资料。', logPath: null }
+    return backendAuth.updateProfile(patch)
+  })
+  ipcMain.handle(IpcChannels.backendAvatarUpload, (event, draft) => {
+    if (!canUseChatAuth(event) || !backendAuth) return { ok: false, message: '当前窗口无法上传头像。', logPath: null }
+    return backendAuth.uploadAvatar(draft, progress => {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send(IpcChannels.backendAvatarUploadProgress, progress)
+      }
+    })
   })
   ipcMain.handle(IpcChannels.web2termGetState, (event) =>
     canUseBackendAuth(event) ? web2termConnection?.getState() ?? EMPTY_WEB2TERM_CONNECTION : EMPTY_WEB2TERM_CONNECTION)
@@ -4421,6 +4534,7 @@ async function initializeApplication(): Promise<void> {
     if (quitting) return
     backendAuth = new BackendAuthService(conversationStore, {
       request: softwareFetch,
+      uploadWithProgress: softwareUploadWithProgress,
       encrypt(value) {
         if (!safeStorage.isEncryptionAvailable()) throw new Error('Encryption unavailable')
         return safeStorage.encryptString(value).toString('base64')
@@ -4434,10 +4548,14 @@ async function initializeApplication(): Promise<void> {
         if (managerWindow && !managerWindow.isDestroyed()) {
           managerWindow.webContents.send(IpcChannels.backendAuthChanged, state)
         }
+        if (communityChatWindow && !communityChatWindow.isDestroyed()) {
+          communityChatWindow.webContents.send(IpcChannels.backendAuthChanged, state)
+        }
       },
       onLoginChanged: () => {
         web2termConnection?.credentialsChanged()
         windowsAgent?.credentialsChanged()
+        communityChat?.credentialsChanged()
         closeAdminWindow()
         if (managerWindow && !managerWindow.isDestroyed()) {
           managerWindow.webContents.send(IpcChannels.terminalNotesAccountChanged)
@@ -4502,6 +4620,7 @@ async function initializeApplication(): Promise<void> {
       resumeTerminalNoteSync()
       windowsAgent.start()
       createTray()
+      showManagerWhenReady()
     }
     armSplashFallback()
     // First check fires immediately, then every 30 minutes (packaged builds only).
@@ -4608,6 +4727,24 @@ async function initializeApplication(): Promise<void> {
         tone: 'warning', buttons: ['知道了'], message: '便携版更新', detail: portable.launch.notice
       }).catch(() => {})
     }
+    communityChat = new CommunityChatService(
+      () => ({
+        auth: backendAuth?.getState() ?? { backendUrl: '', status: 'signed-out', user: null, expiresAt: null },
+        credentials: backendAuth?.getConnectionCredentials() ?? null,
+        isChatWindowFocused: () => Boolean(communityChatWindow && !communityChatWindow.isDestroyed() && communityChatWindow.isVisible() && communityChatWindow.isFocused())
+      }),
+      event => {
+        if (communityChatWindow && !communityChatWindow.isDestroyed()) {
+          communityChatWindow.webContents.send(IpcChannels.communityChatEvent, event)
+        }
+        if (event.type === 'badge.updated' && managerWindow && !managerWindow.isDestroyed()) {
+          managerWindow.webContents.send(IpcChannels.communityChatEvent, event)
+        }
+      },
+      softwareFetch,
+      rejected => backendAuth?.rejectCredentials(rejected)
+    )
+    communityChat.credentialsChanged()
 }
 
 async function startApplication(): Promise<void> {
@@ -4710,6 +4847,12 @@ app.on('will-quit', () => {
   groupAgentAssistant = null
   desktopPresence?.dispose()
   desktopPresence = null
+  communityChat?.dispose()
+  communityChat = null
+  if (communityChatWindow && !communityChatWindow.isDestroyed()) {
+    communityChatWindow.destroy()
+    communityChatWindow = null
+  }
   destroySplashWindow()
   tray?.destroy()
   tray = null

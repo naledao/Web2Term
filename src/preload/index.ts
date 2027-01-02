@@ -132,7 +132,29 @@ const api: AppApi = {
   },
   submitFeedback: draft => ipcRenderer.invoke(IpcChannels.feedbackSubmit, draft),
   listFeedback: request => ipcRenderer.invoke(IpcChannels.feedbackList, request),
+  openCommunityChatWindow: () => ipcRenderer.invoke(IpcChannels.communityChatOpen),
+  getCommunityChatBadge: () => ipcRenderer.invoke(IpcChannels.communityChatBadge),
+  getCommunityChatRoom: () => ipcRenderer.invoke(IpcChannels.communityChatRoom),
+  listCommunityChatMessages: query => ipcRenderer.invoke(IpcChannels.communityChatMessages, query),
+  syncCommunityChatMessages: query => ipcRenderer.invoke(IpcChannels.communityChatSync, query),
+  uploadCommunityChatAttachments: files => ipcRenderer.invoke(IpcChannels.communityChatUpload, files),
+  sendCommunityChatMessage: draft => ipcRenderer.invoke(IpcChannels.communityChatSend, draft),
+  deleteCommunityChatMessage: request => ipcRenderer.invoke(IpcChannels.communityChatDelete, request),
+  restoreCommunityChatMessage: messageId => ipcRenderer.invoke(IpcChannels.communityChatRestore, messageId),
+  markCommunityChatRead: lastReadMessageId => ipcRenderer.invoke(IpcChannels.communityChatRead, lastReadMessageId),
+  onCommunityChatEvent: listener => {
+    const handler = (_event: IpcRendererEvent, payload: Parameters<typeof listener>[0]): void => listener(payload)
+    ipcRenderer.on(IpcChannels.communityChatEvent, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.communityChatEvent, handler)
+  },
   refreshBackendProfile: () => ipcRenderer.invoke(IpcChannels.backendAuthRefresh),
+  updateBackendProfile: patch => ipcRenderer.invoke(IpcChannels.backendProfileUpdate, patch),
+  uploadBackendAvatar: draft => ipcRenderer.invoke(IpcChannels.backendAvatarUpload, draft),
+  onBackendAvatarUploadProgress: listener => {
+    const handler = (_event: IpcRendererEvent, progress: Parameters<typeof listener>[0]): void => listener(progress)
+    ipcRenderer.on(IpcChannels.backendAvatarUploadProgress, handler)
+    return () => ipcRenderer.removeListener(IpcChannels.backendAvatarUploadProgress, handler)
+  },
   openAdminWindow: () => ipcRenderer.invoke(IpcChannels.adminOpen),
   getAdminAccount: () => ipcRenderer.invoke(IpcChannels.adminAccount),
   listAdminFeedback: query => ipcRenderer.invoke(IpcChannels.adminFeedbackList, query),
@@ -243,6 +265,7 @@ const api: AppApi = {
   },
 
   getWorkspaceState: (): Promise<WorkspaceState> => ipcRenderer.invoke(IpcChannels.workspaceGetState),
+  notifyWorkspacePainted: () => ipcRenderer.send(IpcChannels.workspacePainted),
   showWeb2termConnection: (options?: Web2termWorkspaceOptions): Promise<boolean> => ipcRenderer.invoke(IpcChannels.workspaceShowWeb2term, options),
 
   showWorkspaceManager: (): Promise<boolean> => ipcRenderer.invoke(IpcChannels.workspaceShowManager),
@@ -967,6 +990,7 @@ removeConversation: (id: string): Promise<Conversation[]> =>
   updateGroup: (groupId, patch) => ipcRenderer.invoke(IpcChannels.groupUpdate, groupId, patch),
   resetGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupReset, groupId),
   archiveGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupArchive, groupId),
+  dissolveGroup: (groupId) => ipcRenderer.invoke(IpcChannels.groupDissolve, groupId),
   listArchivedGroups: () => ipcRenderer.invoke(IpcChannels.groupsArchivedList),
   onArchivedGroupsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, items: import('../shared/group-chat').ArchivedGroupSummary[]): void => listener(items)

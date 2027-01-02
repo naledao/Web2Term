@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react'
-import type { JSX } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ChangeEvent, JSX } from 'react'
 import { DEFAULT_BACKEND_URL, normalizeBackendUrl } from '@shared/backend-url'
 import type { BackendAuthState } from '@shared/types'
 import SettingsRow, { SettingsGroup, settingsError, useSettingsActivity } from './SettingsRow'
@@ -16,11 +16,102 @@ export default function AccountSection({ settings, save, report, auth, authError
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [nicknameDraft, setNicknameDraft] = useState('')
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [avatarProgress, setAvatarProgress] = useState<{ percent: number; phase: 'uploading' | 'processing' } | null>(null)
+  const [profileError, setProfileError] = useState('')
+  const [profileNotice, setProfileNotice] = useState('')
+  const [avatarFailed, setAvatarFailed] = useState(false)
   const address = useRef<HTMLInputElement>(null)
+  const avatarInput = useRef<HTMLInputElement>(null)
   const stored = { official: settings.forceDefaultBackendUrl, url: settings.backendUrl }
   const view = draft ?? stored
   const dirty = view.official !== stored.official || (!view.official && view.url !== stored.url)
-  useSettingsActivity(report, dirty, busy)
+  useSettingsActivity(report, dirty, busy || profileBusy)
+
+  const currentUser = auth?.status === 'signed-in' ? auth.user : null
+  const currentNickname = currentUser?.nickname ?? ''
+  const currentAvatarUrl = currentUser?.avatarUrl ?? null
+
+  useEffect(() => {
+    setNicknameDraft(currentNickname)
+    setProfileError('')
+    setProfileNotice('')
+  }, [currentUser?.publicId, currentNickname])
+
+  useEffect(() => {
+    setAvatarFailed(false)
+  }, [currentAvatarUrl])
+
+  const saveNickname = async (): Promise<void> => {
+    if (!currentUser || profileBusy) return
+    const trimmed = nicknameDraft.trim()
+    if (!trimmed || [...trimmed].length > 32) {
+      setProfileError('昵称需为 1～32 个字符。')
+      return
+    }
+    setProfileBusy(true)
+    setProfileError('')
+    setProfileNotice('')
+    try {
+      const result = await window.api.updateBackendProfile({ nickname: trimmed })
+      if (!result.ok) setProfileError(result.message)
+      else setProfileNotice('昵称已更新')
+    } catch {
+      setProfileError('保存昵称失败，请重试。')
+    } finally {
+      setProfileBusy(false)
+    }
+  }
+
+  const handleAvatarFile = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || !currentUser || profileBusy) return
+    if (file.size > 5 * 1024 * 1024) {
+      setProfileError('头像图片不能超过 5MB。')
+      return
+    }
+    setProfileBusy(true)
+    setAvatarProgress({ percent: 0, phase: 'uploading' })
+    setProfileError('')
+    setProfileNotice('')
+    const unsubscribe = window.api.onBackendAvatarUploadProgress(progress => {
+      setAvatarProgress(progress)
+    })
+    try {
+      const data = new Uint8Array(await file.arrayBuffer())
+      const result = await window.api.uploadBackendAvatar({
+        name: file.name || 'avatar.png',
+        mimeType: file.type || 'image/png',
+        data
+      })
+      if (!result.ok) setProfileError(result.message)
+      else setProfileNotice('头像已更新')
+    } catch {
+      setProfileError('上传头像失败，请重试。')
+    } finally {
+      unsubscribe()
+      setAvatarProgress(null)
+      setProfileBusy(false)
+    }
+  }
+
+  const clearAvatar = async (): Promise<void> => {
+    if (!currentUser || profileBusy) return
+    setProfileBusy(true)
+    setProfileError('')
+    setProfileNotice('')
+    try {
+      const result = await window.api.updateBackendProfile({ clearAvatar: true })
+      if (!result.ok) setProfileError(result.message)
+      else setProfileNotice('已移除头像')
+    } catch {
+      setProfileError('移除头像失败，请重试。')
+    } finally {
+      setProfileBusy(false)
+    }
+  }
 
   const persist = async (value: ServerDraft): Promise<void> => {
     setBusy(true)
@@ -52,9 +143,11 @@ export default function AccountSection({ settings, save, report, auth, authError
 
   const change = (value: ServerDraft): void => { setDraft(value); setConfirm(null); setError(''); setNotice('') }
   const signedIn = auth?.status === 'signed-in'
+  const avatarInitial = [...((currentUser?.nickname.trim() || currentUser?.email) ?? '?')][0]?.toUpperCase() ?? '?'
+  const nicknameChanged = nicknameDraft.trim() !== currentNickname.trim()
   const accountHelp = signedIn && auth.user
     ? <>{auth.user.nickname && auth.user.nickname !== auth.user.email ? <strong>{auth.user.nickname} · </strong> : null}{auth.user.email}</>
-    : authError || (auth?.status === 'expired' ? auth.user?.email : '登录后可连接远程设备、同步补充说明和提交反馈。')
+    : authError || (auth?.status === 'expired' ? auth.user?.email : '登录后可连接远程设备、同步补充说明、提交反馈和参与交流群。')
   return <>
     <SettingsGroup title="Web2Term 账号">
       <SettingsRow title="登录状态" target="account" description={accountHelp}>
@@ -65,6 +158,39 @@ export default function AccountSection({ settings, save, report, auth, authError
           ? <button type="button" disabled={busy} className="preferences-danger" onClick={event => onLogout(event.currentTarget)}>退出登录</button>
           : auth ? <button type="button" disabled={busy} className="preferences-primary" onClick={event => onLogin(event.currentTarget)}>{auth.status === 'expired' ? '重新登录' : '登录 Web2Term'}</button> : null}
       </SettingsRow>
+      {signedIn && currentUser ? <>
+        <SettingsRow title="头像" description="在交流群与账号栏中显示，支持 PNG、JPG、WebP、GIF（≤ 5MB）。">
+          <input ref={avatarInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={event => void handleAvatarFile(event)} />
+          <span className="preferences-account-avatar" aria-hidden="true">
+            {!avatarFailed && currentAvatarUrl && /^https?:\/\//i.test(currentAvatarUrl)
+              ? <img src={currentAvatarUrl} alt="" onError={() => setAvatarFailed(true)} />
+              : avatarInitial}
+          </span>
+          <button type="button" disabled={profileBusy} onClick={() => avatarInput.current?.click()}>
+            {avatarProgress
+              ? `上传中 ${avatarProgress.percent}%`
+              : profileBusy ? '处理中…' : '上传头像'}
+          </button>
+          {currentAvatarUrl ? <button type="button" disabled={profileBusy} onClick={() => void clearAvatar()}>清除</button> : null}
+        </SettingsRow>
+        <SettingsRow title="昵称" description="交流群中展示的显示名称（1～32 字）。">
+          <input
+            type="text"
+            className="preferences-nickname-input"
+            maxLength={32}
+            disabled={profileBusy}
+            value={nicknameDraft}
+            placeholder="输入昵称"
+            onChange={event => { setNicknameDraft(event.target.value); setProfileError(''); setProfileNotice('') }}
+            onKeyDown={event => { if (event.key === 'Enter' && nicknameChanged) void saveNickname() }}
+          />
+          <button type="button" className="preferences-primary" disabled={profileBusy || !nicknameChanged || !nicknameDraft.trim()} onClick={() => void saveNickname()}>
+            保存
+          </button>
+        </SettingsRow>
+        {profileError ? <p className="preferences-error preferences-profile-msg" role="alert">{profileError}</p> : null}
+        {profileNotice ? <p className="preferences-description preferences-profile-msg" role="status">{profileNotice}</p> : null}
+      </> : null}
       {signedIn && auth.expiresAt ? <details className="preferences-details">
         <summary>账号详情</summary>
         <div className="preferences-details__body"><p className="preferences-description">

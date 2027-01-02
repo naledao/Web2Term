@@ -5,6 +5,12 @@ import type { ReleaseNoteDetail, ReleaseNoteRead, ReleaseNoteRequest, ReleaseNot
 import type { DeepSeekModelConfig, DeepSeekModelInput, DeepSeekModelResult } from './deepseek-model'
 import type { FeedbackDraft, FeedbackItem, FeedbackPage, FeedbackPageRequest, FeedbackResult } from './feedback'
 import type {
+  CommunityChatAttachment, CommunityChatBadgeState, CommunityChatDeleteRequest, CommunityChatDeleteResponse,
+  CommunityChatMessage, CommunityChatMessagesPage, CommunityChatMessagesQuery, CommunityChatPushEvent,
+  CommunityChatResult, CommunityChatRoomOverview, CommunityChatSendDraft, CommunityChatSyncQuery,
+  CommunityChatSyncResponse, CommunityChatUploadDraft
+} from './community-chat'
+import type {
   AccountTerminalNote, AccountTerminalNoteCursor, AccountTerminalNoteImport, AccountTerminalNoteSummary, AccountTerminalNotesPage, AccountTerminalNotesResult
 } from './account-terminal-notes'
 import type {
@@ -72,7 +78,21 @@ export const IpcChannels = {
   deepseekModelChanged: 'deepseek-model:changed',
   feedbackSubmit: 'feedback:submit',
   feedbackList: 'feedback:list',
+  communityChatOpen: 'community-chat:open',
+  communityChatBadge: 'community-chat:badge',
+  communityChatRoom: 'community-chat:room',
+  communityChatMessages: 'community-chat:messages',
+  communityChatSync: 'community-chat:sync',
+  communityChatSend: 'community-chat:send',
+  communityChatUpload: 'community-chat:upload',
+  communityChatDelete: 'community-chat:delete',
+  communityChatRestore: 'community-chat:restore',
+  communityChatRead: 'community-chat:read',
+  communityChatEvent: 'community-chat:event',
   backendAuthRefresh: 'backend-auth:refresh',
+  backendProfileUpdate: 'backend-auth:update-profile',
+  backendAvatarUpload: 'backend-auth:upload-avatar',
+  backendAvatarUploadProgress: 'backend-auth:avatar-upload-progress',
   adminOpen: 'admin:open',
   adminAccount: 'admin:account',
   adminFeedbackList: 'admin:feedback-list',
@@ -362,6 +382,7 @@ export const IpcChannels = {
   groupUpdate: 'group:update',
   groupReset: 'group:reset',
   groupArchive: 'group:archive',
+  groupDissolve: 'group:dissolve',
   groupsArchivedList: 'groups:archived-list',
   groupsArchivedChanged: 'groups:archived-changed',
   groupUnarchive: 'group:unarchive',
@@ -426,6 +447,7 @@ export const IpcChannels = {
   platformAccountsChanged: 'platform-accounts:changed',
   sessionShowModelMenu: 'session:show-model-menu',
   workspaceGetState: 'workspace:get-state',
+  workspacePainted: 'workspace:painted',
   workspaceShowManager: 'workspace:show-manager',
   workspaceSetOpenSshDialog: 'workspace:set-open-ssh-dialog',
   workspaceChanged: 'workspace:changed',
@@ -919,6 +941,22 @@ export interface BackendAuthState {
 export interface BackendLoginCodeDraft {
   backendUrl: string
   email: string
+}
+
+export interface BackendProfilePatch {
+  nickname?: string
+  clearAvatar?: boolean
+}
+
+export interface BackendAvatarUploadDraft {
+  name: string
+  mimeType: string
+  data: Uint8Array
+}
+
+export interface BackendAvatarUploadProgress {
+  percent: number
+  phase: 'uploading' | 'processing'
 }
 
 export interface BackendLoginDraft extends BackendLoginCodeDraft {
@@ -3004,8 +3042,23 @@ export interface AppApi {
   submitFeedback(draft: FeedbackDraft): Promise<FeedbackResult<FeedbackItem>>
   /** The signed-in account's own feedback, newest first. */
   listFeedback(request?: FeedbackPageRequest): Promise<FeedbackResult<FeedbackPage>>
+  /** Open or focus the independent community group chat window. */
+  openCommunityChatWindow(): Promise<void>
+  getCommunityChatBadge(): Promise<CommunityChatBadgeState>
+  getCommunityChatRoom(): Promise<CommunityChatResult<CommunityChatRoomOverview>>
+  listCommunityChatMessages(query?: CommunityChatMessagesQuery): Promise<CommunityChatResult<CommunityChatMessagesPage>>
+  syncCommunityChatMessages(query: CommunityChatSyncQuery): Promise<CommunityChatResult<CommunityChatSyncResponse>>
+  uploadCommunityChatAttachments(files: CommunityChatUploadDraft[]): Promise<CommunityChatResult<CommunityChatAttachment[]>>
+  sendCommunityChatMessage(draft: CommunityChatSendDraft): Promise<CommunityChatResult<CommunityChatMessage>>
+  deleteCommunityChatMessage(request: CommunityChatDeleteRequest): Promise<CommunityChatResult<CommunityChatDeleteResponse>>
+  restoreCommunityChatMessage(messageId: number): Promise<CommunityChatResult<CommunityChatMessage>>
+  markCommunityChatRead(lastReadMessageId: number): Promise<CommunityChatResult<number>>
+  onCommunityChatEvent(listener: (event: CommunityChatPushEvent) => void): () => void
   /** Re-read the signed-in account (including its role) from the backend; main window only. */
   refreshBackendProfile(): Promise<BackendAuthState>
+  updateBackendProfile(patch: BackendProfilePatch): Promise<BackendAuthResult<BackendAuthState>>
+  uploadBackendAvatar(draft: BackendAvatarUploadDraft): Promise<BackendAuthResult<BackendAuthState>>
+  onBackendAvatarUploadProgress(listener: (progress: BackendAvatarUploadProgress) => void): () => void
   /** Open the administration window; resolves false when the account is not an administrator. */
   openAdminWindow(): Promise<boolean>
   /** Administration window only. */
@@ -3098,6 +3151,7 @@ export interface AppApi {
   showModelMenu(currentId: string, anchor?: { x: number; y: number }): Promise<string | null>
   onManagedSessionsChanged(listener: (items: ManagedSessionSummary[]) => void): () => void
   getWorkspaceState(): Promise<WorkspaceState>
+  notifyWorkspacePainted(): void
   /** Create/activate a normal managed workspace bound to the selected device. */
   showWeb2termConnection(options?: Web2termWorkspaceOptions): Promise<boolean>
   showWorkspaceManager(): Promise<boolean>
@@ -3536,6 +3590,7 @@ export interface AppApi {
   updateGroup(groupId: string, patch: import('./group-chat').UpdateGroupDraft): Promise<import('./group-chat').AgentGroup>
   resetGroup(groupId: string): Promise<boolean>
   archiveGroup(groupId: string): Promise<boolean>
+  dissolveGroup(groupId: string): Promise<boolean>
   listArchivedGroups(): Promise<import('./group-chat').ArchivedGroupSummary[]>
   onArchivedGroupsChanged(listener: (items: import('./group-chat').ArchivedGroupSummary[]) => void): () => void
   unarchiveGroup(groupId: string): Promise<boolean>

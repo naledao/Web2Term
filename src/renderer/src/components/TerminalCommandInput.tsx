@@ -18,6 +18,12 @@ interface TerminalCommandInputProps {
 // Histories are already scoped by session and target. Keep unsent text in memory only.
 const drafts = new WeakMap<TerminalCommandHistory, string>()
 const NO_LINES: readonly TerminalLine[] = []
+function countCappedLines(text: string, maxRows = 8): number {
+  let rows = 1
+  let pos = -1
+  while (rows < maxRows && (pos = text.indexOf('\n', pos + 1)) !== -1) rows += 1
+  return rows
+}
 
 export default function TerminalCommandInput({
   history, historyLines = NO_LINES, posix, remote, disabled, label, placeholder, onSubmit, onInterrupt
@@ -57,7 +63,7 @@ export default function TerminalCommandInput({
       <textarea
         className="address__input terminal-pane__command-input"
         value={draft}
-        rows={Math.min(8, draft.split('\n').length)}
+        rows={countCappedLines(draft, 8)}
         spellCheck={false}
         placeholder={placeholder}
         aria-label={label}
