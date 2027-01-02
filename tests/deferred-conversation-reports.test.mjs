@@ -69,6 +69,7 @@ function createHarness(options = {}) {
     writeReplyDiagnostic: () => null,
     writePromptDiagnostic() {},
     cleanAiStudioConversationTitle: title => title,
+    normalizePlatformConversationTitle: (_platformId, title) => String(title ?? '').trim(),
     isChatgptDotUrl: () => false,
     normalizeGroupTurnToken: () => undefined,
     fileReadingPlatform: id => id !== 'aistudio',

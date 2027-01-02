@@ -44,7 +44,8 @@ function fixture() {
     supportsPlatformAccounts: () => false,
     platformConversationLocation: () => null,
     isRestorableUrl: url => /^https:\/\//.test(url),
-    supportsFocusView: () => true
+    supportsFocusView: () => true,
+    normalizePlatformConversationTitle: (_platformId, title) => String(title ?? '').trim()
   })
 
   const platform = {

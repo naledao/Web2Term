@@ -908,6 +908,8 @@ function cleanInjectedConversationTitle(title: string, suffix: RegExp): string {
 
 /** Gemini can use the submitted message, including its injected prefix, as the page title. */
 export function cleanGeminiConversationTitle(title: string): string {
+  const trimmed = title.trim()
+  if (/^(?:google\s+)?gemini$/i.test(trimmed)) return ''
   return cleanInjectedConversationTitle(title, /\s+- Google Gemini\s*$/)
 }
 
@@ -915,4 +917,71 @@ export function cleanAiStudioConversationTitle(title: string): string {
   const productSuffix = /\s+\|\s+Google AI Studio\s*$/
   if (title.trim() === 'Google AI Studio') return ''
   return cleanInjectedConversationTitle(title.replace(productSuffix, '').trim(), productSuffix)
+}
+
+const GENERIC_PLATFORM_TITLE_SUFFIX = /\s+(?:[-–—|]\s*(?:Google Gemini|Gemini|ChatGPT|DeepSeek|Claude|Google AI Studio|AI Studio))\s*$/i
+const GENERIC_CONVERSATION_TITLES = new Set([
+  'chatgpt',
+  'deepseek',
+  'deepseek - into the unknown',
+  'deepseek - 探索未至之境',
+  'deepseek - 深度求索',
+  'claude',
+  'claude.ai',
+  'gemini',
+  'google gemini',
+  'ai studio',
+  'google ai studio',
+  'new chat',
+  '新对话',
+  '新建对话',
+  '新聊天',
+  '新会话',
+  'untitled',
+  'untitled chat',
+  'untitled prompt',
+  '未命名',
+  '未命名对话',
+  '无标题',
+  'loading',
+  'loading...',
+  'loading…',
+  '加载中',
+  '加载中...',
+  '加载中…',
+  '正在加载',
+  '正在加载...',
+  '正在加载…',
+  'just a moment...',
+  'just a moment…',
+  '请稍候...',
+  '请稍候…',
+  'attention required!',
+  'about:blank'
+])
+const RAW_PLATFORM_URL_TITLE = /^(?:https?:\/\/)?(?:www\.)?(?:chatgpt\.com|chat\.deepseek\.com|claude\.ai|gemini\.google\.com|aistudio\.google\.com)(?:\/[^\s]*)?$/i
+
+/**
+ * Normalize a webpage title into a usable conversation title, returning `''` for
+ * generic product shells, loading/placeholder titles, raw URLs, or truncated prompt headers.
+ */
+export function normalizePlatformConversationTitle(platformId: string, rawTitle: string, platformLabel?: string): string {
+  const cleaned = platformId === 'aistudio'
+    ? cleanAiStudioConversationTitle(rawTitle)
+    : platformId === 'gemini'
+      ? cleanGeminiConversationTitle(rawTitle)
+      : rawTitle
+  const trimmed = cleaned.trim()
+  if (!trimmed || RAW_PLATFORM_URL_TITLE.test(trimmed)) return ''
+  const normalized = trimmed.replace(/\s+/g, ' ')
+  const lower = normalized.toLowerCase()
+  if (GENERIC_CONVERSATION_TITLES.has(lower)) return ''
+  const label = platformLabel?.trim().toLowerCase()
+  if (label && (lower === label || lower.startsWith(`${label}:`) || lower.startsWith(`${label} -`))) {
+    const afterPrefix = normalized.slice(label.length).replace(/^[\s:：\-–—|]+/, '').trim().toLowerCase()
+    if (!afterPrefix || GENERIC_CONVERSATION_TITLES.has(afterPrefix)) return ''
+  }
+  const core = normalized.replace(GENERIC_PLATFORM_TITLE_SUFFIX, '').trim().toLowerCase()
+  if (!core || GENERIC_CONVERSATION_TITLES.has(core)) return ''
+  return trimmed
 }

@@ -66,7 +66,7 @@ import { validFocusImageTarget, type FocusImageDownloadResult } from '../shared/
 import type { FocusUiRequest } from '../shared/focus-smart-ui'
 import type { GeminiUsageResult } from '../shared/gemini-usage'
 import type { FocusCancelDialogChoice, FocusComposerModeRequest, FocusModelSettingsRequest, FocusModelSettingsResult, FocusStopOutcome, GeminiComposerMode, GeminiPreferredModel } from '../shared/focus-chat'
-import { focusOwnerAccountId, geminiComposerModeKey, geminiModelLabelsDiffer, geminiPreferredModelKey, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
+import { focusOwnerAccountId, geminiComposerModeKey, geminiModelLabelsDiffer, geminiPreferredModelKey, normalizePlatformConversationTitle, parseGeminiPreferredModel, validFocusCancelDialogChoice, validFocusModelLabel, validFocusModelSettingsRequest, validFocusModelValue, validGeminiComposerMode } from '../shared/focus-chat'
 import { focusPromptInjectionState, estimateFocusConversation, estimateContextText, focusTextWithoutPresentation } from '../shared/focus-token-usage'
 import { validFocusToolSkills, focusSkillUnavailable, focusSkillMessage, focusSkillPrefix, supportsDotFocusSkill } from '../shared/focus-skills'
 import type { ContextUsageEntry } from '../shared/context-usage'
@@ -290,6 +290,10 @@ interface PlatformEmbed {
   localOnlyConversationId?: string
   url: string
   title: string
+  /** Last normalized page title observed on the active conversation, used to ignore stale SPA titles on switch. */
+  lastObservedTitle?: string
+  /** Stale title carried over from the previous conversation during a same-document switch; ignored until changed. */
+  ignoredStaleTitle?: string
   terminalModeEnabled?: boolean
   recentNewChat?: { id: string; at: number }
   pendingNewChatResetTimer?: ReturnType<typeof setTimeout>
@@ -1032,7 +1036,7 @@ export class SessionRuntime {
         const entry = this.accountEmbedEntry(platform.id, this.accountIdFor(platform.id))
         if (isStarting && !entry.conversationId && options.initialConversationId && isEphemeralConversation(platform, options.initialConversationId)) {
           entry.localOnlyConversationId = options.initialConversationId
-          entry.title = options.store.conversationTitle(options.initialConversationId)
+          entry.title = normalizePlatformConversationTitle(platform.id, options.store.conversationTitle(options.initialConversationId), platform.label)
         }
         this.embeds.set(platform.id, entry)
         continue
@@ -1042,7 +1046,9 @@ export class SessionRuntime {
         embed: null,
         conversationId: isStarting ? options.initialConversationId ?? null : null,
         url: isStarting ? options.initialUrl ?? '' : '',
-        title: isStarting && options.initialConversationId ? options.store.conversationTitle(options.initialConversationId) : ''
+        title: isStarting && options.initialConversationId
+          ? normalizePlatformConversationTitle(platform.id, options.store.conversationTitle(options.initialConversationId), platform.label)
+          : ''
       })
     }
     this.ensureEmbed(options.platform.id)
@@ -1485,9 +1491,19 @@ export class SessionRuntime {
           if (isActive()) this.send(IpcChannels.embedState, this.decorateEmbedState(nextState))
 
           if (nextState.conversationId !== entry.conversationId) {
-            entry.title = ''
             const previousConversationId = entry.conversationId
+            const previousTitle = entry.lastObservedTitle || entry.title
             const createdNewChat = previousConversationId === null && nextState.conversationId !== null
+            entry.ignoredStaleTitle = previousConversationId !== null && nextState.conversationId !== null && previousTitle
+              ? previousTitle
+              : undefined
+            entry.lastObservedTitle = undefined
+            const savedTitle = nextState.conversationId
+              ? (this.options.store?.conversationTitle?.(nextState.conversationId) ?? '')
+              : ''
+            entry.title = nextState.conversationId
+              ? normalizePlatformConversationTitle(platform.id, savedTitle, platform.label)
+              : ''
             if (!createdNewChat) {
               entry.groupTimelineReply = undefined
               entry.groupHandoffReply = undefined
@@ -1543,7 +1559,16 @@ export class SessionRuntime {
               this.options.onGroupTaskConversationBound?.(nextState.conversationId)
             } else this.clearGroupTask(entry)
           }
-          if (nextState.conversationId && nextState.title) entry.title = nextState.title
+          if (nextState.conversationId) {
+            const candidateTitle = normalizePlatformConversationTitle(platform.id, nextState.title, platform.label)
+            if (candidateTitle) entry.lastObservedTitle = candidateTitle
+            if (entry.ignoredStaleTitle && candidateTitle !== entry.ignoredStaleTitle) {
+              entry.ignoredStaleTitle = undefined
+            }
+            if (!entry.title && candidateTitle && candidateTitle !== entry.ignoredStaleTitle) {
+              entry.title = candidateTitle
+            }
+          }
           const loginKey = nextState.loginRequired ? `${nextState.loginRequired.host}${nextState.loginRequired.path}` : ''
           if (loginKey !== (entry.lastLoginRequiredKey ?? '')) {
             entry.lastLoginRequiredKey = loginKey
@@ -1610,7 +1635,30 @@ export class SessionRuntime {
       },
       onConversation: (conversation) => {
         if (!isCurrent()) return
-        this.options.store.upsert(conversation, this.currentConversationProject())
+        const cleanTitle = normalizePlatformConversationTitle(platform.id, conversation.title, platform.label)
+        let persistedTitle = cleanTitle
+        if (conversation.id === entry.conversationId) {
+          if (entry.ignoredStaleTitle && cleanTitle !== entry.ignoredStaleTitle) {
+            entry.ignoredStaleTitle = undefined
+          }
+          if (entry.title) {
+            persistedTitle = entry.title
+          } else if (cleanTitle && cleanTitle !== entry.ignoredStaleTitle) {
+            entry.title = cleanTitle
+            persistedTitle = cleanTitle
+            this.options.onSummaryChanged()
+          } else {
+            persistedTitle = ''
+          }
+        } else {
+          const existingTitle = normalizePlatformConversationTitle(
+            platform.id,
+            this.options.store?.conversationTitle?.(conversation.id) ?? '',
+            platform.label
+          )
+          persistedTitle = existingTitle || cleanTitle
+        }
+        this.options.store.upsert({ ...conversation, title: persistedTitle }, this.currentConversationProject())
         this.flushContextUsage(platform.id, conversation.id)
         this.flushDeferredCommands(conversation.id)
         this.flushPendingGoal(conversation.id)
@@ -1620,7 +1668,28 @@ export class SessionRuntime {
       },
       onSynced: (scraped) => {
         if (!isCurrent()) return
-        this.options.store.upsertMany(scraped)
+        let summaryChanged = false
+        const normalized = scraped.map((item) => {
+          const cleanTitle = normalizePlatformConversationTitle(platform.id, item.title, platform.label)
+          if (item.id === entry.conversationId) {
+            if (entry.title) return { ...item, title: entry.title }
+            if (cleanTitle) {
+              entry.title = cleanTitle
+              entry.ignoredStaleTitle = undefined
+              summaryChanged = true
+              return { ...item, title: cleanTitle }
+            }
+            return { ...item, title: '' }
+          }
+          const existingTitle = normalizePlatformConversationTitle(
+            platform.id,
+            this.options.store?.conversationTitle?.(item.id) ?? '',
+            platform.label
+          )
+          return { ...item, title: existingTitle || cleanTitle }
+        })
+        this.options.store.upsertMany(normalized)
+        if (summaryChanged) this.options.onSummaryChanged()
         this.broadcastConversations()
       },
       onUserStarted: (text, files, editToken, submission, scheduledRunId, userSkills, reviewToken) => {
@@ -2507,7 +2576,7 @@ export class SessionRuntime {
     return {
       platform,
       embed: null,
-      title: conversationId ? this.options.store.conversationTitle(conversationId) : '',
+      title: conversationId ? normalizePlatformConversationTitle(platformId, this.options.store.conversationTitle(conversationId), platform.label) : '',
       url: location?.url ?? platform.homeUrl,
       conversationId
     }
@@ -6579,8 +6648,32 @@ export class SessionRuntime {
   }
 
   async refreshFromSidebar(): Promise<Conversation[]> {
+    const entry = this.activeEmbed()
     const scraped = await this.embed.scrapeConversations()
-    if (scraped.length > 0) this.options.store.upsertMany(scraped)
+    if (scraped.length > 0) {
+      let summaryChanged = false
+      const normalized = scraped.map((item) => {
+        const cleanTitle = normalizePlatformConversationTitle(entry.platform.id, item.title, entry.platform.label)
+        if (item.id === entry.conversationId) {
+          if (entry.title) return { ...item, title: entry.title }
+          if (cleanTitle) {
+            entry.title = cleanTitle
+            entry.ignoredStaleTitle = undefined
+            summaryChanged = true
+            return { ...item, title: cleanTitle }
+          }
+          return { ...item, title: '' }
+        }
+        const existingTitle = normalizePlatformConversationTitle(
+          entry.platform.id,
+          this.options.store.conversationTitle(item.id),
+          entry.platform.label
+        )
+        return { ...item, title: existingTitle || cleanTitle }
+      })
+      this.options.store.upsertMany(normalized)
+      if (summaryChanged) this.options.onSummaryChanged()
+    }
     return this.currentMachineConversations()
   }
 
@@ -8411,6 +8504,8 @@ export class SessionRuntime {
       entry.groupTimelineReply = undefined
       entry.groupHandoffReply = undefined
       entry.title = ''
+      entry.lastObservedTitle = undefined
+      entry.ignoredStaleTitle = undefined
       if (supportsPlatformAccounts(entry.platform.id)) {
         this.accountLocations(entry.platform.id).set(this.accountIdFor(entry.platform.id), homeUrl)
       }

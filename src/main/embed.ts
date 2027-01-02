@@ -35,7 +35,7 @@ import { aiStudioHomeUrlFor, aiStudioPlaygroundClickSource } from './aistudio-ne
 import type { QuestionChatAction, QuestionChatState, SelectionQuestionDraft } from '../shared/deepseek-question'
 import type { SavedQuestionContextReader } from '../shared/deepseek-context-markdown'
 import { validFocusModelSettingDiagnostic, type FocusCancelDialogChoice, type FocusPageSnapshot, type FocusPart, type FocusSendOutcome, type FocusStopOutcome, type FocusAttachmentInfo, type FocusComposerModeId, type FocusEditDiagnostic, type FocusModelSettingsRequest, type FocusModelSettingsResult, type FocusTurn, type GeminiComposerMode } from '../shared/focus-chat'
-import { cleanAiStudioConversationTitle, cleanGeminiConversationTitle, focusInterceptorPage, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelLabel, validFocusModelSettings, validFocusModelValue, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
+import { cleanAiStudioConversationTitle, focusInterceptorPage, normalizePlatformConversationTitle, supportsFocusView, validFocusCancelDialog, validFocusComposerModes, validFocusModelLabel, validFocusModelSettings, validFocusModelValue, validFocusParts, validFocusReplyRetry, validFocusSendFailure, validGeminiComposerMode, validGeminiFocusProgress } from '../shared/focus-chat'
 import { normalizeGroupTurnToken, type GroupSyncSnapshot } from '../shared/group-chat'
 import type { DotReplyRecovery } from './focus-chat'
 import deepSeekRawCaptureSource from './injected/deepseek-raw-capture.js?raw'
@@ -3522,10 +3522,13 @@ export class ChatGptEmbed {
 
     const url = contents.getURL()
     const conversationId = this.conversationIdAtUrl(url)
-    const title = this.platform.id === 'aistudio' ? cleanAiStudioConversationTitle(contents.getTitle()) : contents.getTitle()
+    const rawTitle = contents.getTitle()
+    const title = conversationId
+      ? normalizePlatformConversationTitle(this.platform.id, rawTitle, this.platform.label)
+      : (this.platform.id === 'aistudio' ? cleanAiStudioConversationTitle(rawTitle) : rawTitle)
     return {
       url,
-      title: this.platform.id === 'gemini' && conversationId ? cleanGeminiConversationTitle(title) : title,
+      title,
       isLoading: contents.isLoading(),
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
@@ -4862,17 +4865,11 @@ export class ChatGptEmbed {
     if (!id) return
 
     /*
-     * Every one of these sites uses its own product name as the generic document title
-     * ("ChatGPT", "DeepSeek") — that is the shell, not a conversation name. Storing the
-     * product name as the conversation's title would then outrank the real one from the
-     * sidebar scrape, because a non-empty title is never overwritten.
+     * Strip generic product shells ("ChatGPT", "Google Gemini", "DeepSeek"),
+     * loading/placeholder titles, raw URLs and truncated injected prompt headers
+     * so transient page titles never lock or overwrite a conversation's title.
      */
-    const rawTitle = this.platform.id === 'aistudio' ? cleanAiStudioConversationTitle(contents.getTitle()) : contents.getTitle()
-    const label = this.platform.label
-    const title =
-      rawTitle === label || rawTitle.startsWith(`${label}:`) || rawTitle.startsWith(`${label} -`)
-        ? ''
-        : rawTitle
+    const title = normalizePlatformConversationTitle(this.platform.id, contents.getTitle(), this.platform.label)
 
     const savedUrl = this.isDotPage() ? url : this.platform.conversationUrl(id)
     const key = `${id}\u0000${title}\u0000${savedUrl}`
