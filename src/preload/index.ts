@@ -150,6 +150,9 @@ const api: AppApi = {
   deleteCommunityChatMessage: request => ipcRenderer.invoke(IpcChannels.communityChatDelete, request),
   restoreCommunityChatMessage: messageId => ipcRenderer.invoke(IpcChannels.communityChatRestore, messageId),
   markCommunityChatRead: lastReadMessageId => ipcRenderer.invoke(IpcChannels.communityChatRead, lastReadMessageId),
+  getCommunityStickerCategories: () => ipcRenderer.invoke(IpcChannels.communityChatStickerCategories),
+  listCommunityStickers: query => ipcRenderer.invoke(IpcChannels.communityChatStickerList, query),
+  refreshCommunityStickers: () => ipcRenderer.invoke(IpcChannels.communityChatStickerRefresh),
   onCommunityChatEvent: listener => {
     const handler = (_event: IpcRendererEvent, payload: Parameters<typeof listener>[0]): void => listener(payload)
     ipcRenderer.on(IpcChannels.communityChatEvent, handler)

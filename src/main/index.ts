@@ -56,6 +56,7 @@ import { ReleaseNotesService } from './release-notes'
 import { DeepSeekModelService } from './deepseek-model'
 import { FeedbackService } from './feedback'
 import { CommunityChatService } from './community-chat'
+import { CommunityStickerService } from './community-stickers'
 import { AccountTerminalNotesService } from './account-terminal-notes'
 import type { AccountTerminalNoteImport } from '../shared/account-terminal-notes'
 import { TerminalNoteSync } from './terminal-note-sync'
@@ -257,6 +258,7 @@ let scheduledTasks: ScheduledTasks | null = null
 let backendAuth: BackendAuthService | null = null
 let desktopPresence: DesktopPresence | null = null
 let communityChat: CommunityChatService | null = null
+let communityStickers: CommunityStickerService | null = null
 let qqMail: QqMailService | null = null
 let web2termConnection: Web2termConnection | null = null
 let windowsAgent: WindowsAgent | null = null
@@ -3935,6 +3937,12 @@ function registerIpcHandlers(): void {
     isCommunityChatEvent(event) ? communityChat?.restoreMessage(messageId) ?? deniedChat : deniedChat)
   ipcMain.handle(IpcChannels.communityChatRead, (event, lastReadMessageId) =>
     isCommunityChatEvent(event) ? communityChat?.markRead(lastReadMessageId) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatStickerCategories, (event) =>
+    isCommunityChatEvent(event) ? communityStickers?.getCategories() ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatStickerList, (event, query) =>
+    isCommunityChatEvent(event) ? communityStickers?.listStickers(query) ?? deniedChat : deniedChat)
+  ipcMain.handle(IpcChannels.communityChatStickerRefresh, (event) =>
+    isCommunityChatEvent(event) ? communityStickers?.refresh() ?? deniedChat : deniedChat)
   const deniedAdmin = { ok: false as const, message: '管理接口仅供管理后台窗口使用。' }
   ipcMain.handle(IpcChannels.backendAuthRefresh, async (event) => {
     const signedOut = { backendUrl: '', status: 'signed-out' as const, user: null, expiresAt: null }
@@ -4541,6 +4549,7 @@ async function initializeApplication(): Promise<void> {
     applicationReady = true
     desktopPresence = new DesktopPresence(localMachineId)
     desktopPresence.setBackendUrl(settings.backendUrl)
+    communityStickers = new CommunityStickerService(join(app.getPath('userData'), 'cache', 'community-stickers'), softwareFetch)
     communityChat = new CommunityChatService(
       () => ({
         auth: backendAuth?.getState() ?? { backendUrl: '', status: 'signed-out', user: null, expiresAt: null },

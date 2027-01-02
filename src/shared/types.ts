@@ -10,6 +10,11 @@ import type {
   CommunityChatSyncResponse, CommunityChatUploadDraft
 } from './community-chat'
 import type {
+  CommunityStickerCatalogSummary,
+  CommunityStickerListQuery,
+  CommunityStickerPage
+} from './community-stickers'
+import type {
   AccountTerminalNote, AccountTerminalNoteCursor, AccountTerminalNoteImport, AccountTerminalNoteSummary, AccountTerminalNotesPage, AccountTerminalNotesResult
 } from './account-terminal-notes'
 import type {
@@ -79,6 +84,9 @@ export const IpcChannels = {
   communityChatRestore: 'community-chat:restore',
   communityChatRead: 'community-chat:read',
   communityChatEvent: 'community-chat:event',
+  communityChatStickerCategories: 'community-chat:sticker-categories',
+  communityChatStickerList: 'community-chat:sticker-list',
+  communityChatStickerRefresh: 'community-chat:sticker-refresh',
   backendAuthRefresh: 'backend-auth:refresh',
   backendProfileUpdate: 'backend-auth:update-profile',
   backendAvatarUpload: 'backend-auth:upload-avatar',
@@ -3034,6 +3042,9 @@ export interface AppApi {
   deleteCommunityChatMessage(request: CommunityChatDeleteRequest): Promise<CommunityChatResult<CommunityChatDeleteResponse>>
   restoreCommunityChatMessage(messageId: number): Promise<CommunityChatResult<CommunityChatMessage>>
   markCommunityChatRead(lastReadMessageId: number): Promise<CommunityChatResult<number>>
+  getCommunityStickerCategories(): Promise<CommunityChatResult<CommunityStickerCatalogSummary>>
+  listCommunityStickers(query?: CommunityStickerListQuery): Promise<CommunityChatResult<CommunityStickerPage>>
+  refreshCommunityStickers(): Promise<CommunityChatResult<CommunityStickerCatalogSummary>>
   onCommunityChatEvent(listener: (event: CommunityChatPushEvent) => void): () => void
   /** Re-read the signed-in account (including its role) from the backend; main window only. */
   refreshBackendProfile(): Promise<BackendAuthState>

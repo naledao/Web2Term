@@ -16,6 +16,15 @@ import type {
   CommunityChatRoom,
   CommunityChatUploadDraft
 } from '@shared/community-chat'
+import {
+  COMMUNITY_STICKER_FAVORITE_MAX,
+  COMMUNITY_STICKER_RECENT_MAX,
+  attachmentToStickerItem,
+  findPrimaryStickerAttachment,
+  isStickerOnlyMessage,
+  stickerToAttachment,
+  type CommunityStickerItem
+} from '@shared/community-stickers'
 import WorkspaceIcon from '../WorkspaceIcon'
 import BackendLoginForm from '../BackendLoginForm'
 import { useBackendAccount } from '../account/useBackendAccount'
@@ -42,6 +51,15 @@ import {
 } from './mention'
 import type { ActiveMentionTrigger, DraftMentionEntry } from './mention'
 import { applyModeration } from './messageModeration'
+import {
+  favoriteStickersStorageKey,
+  isStickerFavorited,
+  pushRecentSticker,
+  readStoredStickers,
+  recentStickersStorageKey,
+  toggleFavoriteSticker,
+  writeStoredStickers
+} from './stickers'
 import { formatShortUserId } from './userId'
 import './CommunityChatApp.css'
 
@@ -194,6 +212,8 @@ export default function CommunityChatApp({
   const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null)
   const [jumpingMessageId, setJumpingMessageId] = useState<number | null>(null)
   const [copiedIdKey, setCopiedIdKey] = useState<string | null>(null)
+  const [favoriteStickers, setFavoriteStickers] = useState<CommunityStickerItem[]>([])
+  const [recentStickers, setRecentStickers] = useState<CommunityStickerItem[]>([])
 
   const chatRef = useRef<HTMLDivElement>(null)
   const headerRef = useRef<HTMLElement>(null)
@@ -452,6 +472,8 @@ export default function CommunityChatApp({
 
   // Reload whenever signed-in account changes.
   useEffect(() => {
+    setFavoriteStickers(accountKey ? readStoredStickers(favoriteStickersStorageKey(accountKey), COMMUNITY_STICKER_FAVORITE_MAX) : [])
+    setRecentStickers(accountKey ? readStoredStickers(recentStickersStorageKey(accountKey), COMMUNITY_STICKER_RECENT_MAX) : [])
     uploadEpochRef.current += 1
     for (const item of stagedFilesRef.current) {
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
@@ -965,6 +987,49 @@ export default function CommunityChatApp({
     setDraft(input.value)
   }
 
+  const recordRecentSticker = useCallback((sticker: CommunityStickerItem): void => {
+    setRecentStickers(prev => {
+      const next = pushRecentSticker(prev, sticker)
+      if (accountKey) writeStoredStickers(recentStickersStorageKey(accountKey), next)
+      return next
+    })
+  }, [accountKey])
+
+  const handleToggleFavoriteSticker = useCallback((sticker: CommunityStickerItem): void => {
+    setFavoriteStickers(prev => {
+      const { next } = toggleFavoriteSticker(prev, sticker)
+      if (accountKey) writeStoredStickers(favoriteStickersStorageKey(accountKey), next)
+      return next
+    })
+  }, [accountKey])
+
+  const handleSendSticker = useCallback(async (sticker: CommunityStickerItem): Promise<void> => {
+    if (!signedIn || sending) return
+    setSending(true)
+    setError('')
+    try {
+      const sendRes = await window.api.sendCommunityChatMessage({
+        content: '',
+        attachments: [stickerToAttachment(sticker)],
+        replyToId: reply?.id ?? null
+      })
+      if (!sendRes.ok) {
+        if (sendRes.loginRequired) handleAuthFailure(sendRes.message)
+        else setError(sendRes.message)
+        return
+      }
+      setReply(null)
+      recordRecentSticker(sticker)
+      setMessages(prev => mergeMessages(prev, [sendRes.value]))
+      stickToBottomRef.current = true
+      shouldScrollToBottomRef.current = true
+    } catch {
+      setError('发送表情包失败，请重试。')
+    } finally {
+      setSending(false)
+    }
+  }, [signedIn, sending, reply?.id, handleAuthFailure, recordRecentSticker])
+
   const mentionOptions = useMemo<MentionPickerOption[]>(() => {
     if (!mentionTrigger) return []
     const items: MentionPickerOption[] = []
@@ -1223,8 +1288,9 @@ export default function CommunityChatApp({
 
   const handleMessageContextMenu = (event: MouseEvent<HTMLElement>, message: CommunityChatMessage): void => {
     event.preventDefault()
-    const menuWidth = 168
-    const menuHeight = isAdmin ? 172 : 124
+    const hasSticker = Boolean(findPrimaryStickerAttachment(message))
+    const menuWidth = 176
+    const menuHeight = (isAdmin ? 172 : 124) + (hasSticker ? 72 : 0)
     const x = Math.min(event.clientX, window.innerWidth - menuWidth - 8)
     const y = Math.min(event.clientY, window.innerHeight - menuHeight - 8)
     setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), messageId: message.id })
@@ -1501,6 +1567,7 @@ export default function CommunityChatApp({
                   const segments = msg.content
                     ? segmentMessageContent(msg.content, msg.mentions, msg.mentionAll, currentUser?.publicId, msg.sender.publicId)
                     : []
+                  const stickerOnly = isStickerOnlyMessage(msg)
                   return (
                     <div
                       key={msg.id}
@@ -1530,7 +1597,7 @@ export default function CommunityChatApp({
                           <time dateTime={new Date(msg.createdAt).toISOString()}>{formatTime(msg.createdAt)}</time>
                         </div>
                         <div
-                          className={`cchat__bubble${msg.deleted ? ' cchat__bubble--deleted' : ''}`}
+                          className={`cchat__bubble${msg.deleted ? ' cchat__bubble--deleted' : ''}${stickerOnly ? (msg.replyTo ? ' cchat__bubble--sticker-reply' : ' cchat__bubble--sticker') : ''}`}
                           title={msg.deleted ? (isAdmin ? '右键回复或恢复消息' : '右键回复消息') : undefined}
                           onContextMenu={event => handleMessageContextMenu(event, msg)}
                         >
@@ -1598,13 +1665,13 @@ export default function CommunityChatApp({
                                 </p>
                               ) : null}
                               {msg.attachments.length > 0 ? (
-                                <div className="cchat__attachments">
+                                <div className={`cchat__attachments${stickerOnly ? ' cchat__attachments--sticker' : ''}`}>
                                   {msg.attachments.map((att, index) =>
                                     att.kind === 'image' ? (
                                       <button
                                         key={`${att.url}-${index}`}
                                         type="button"
-                                        className="cchat__img-btn"
+                                        className={stickerOnly ? 'cchat__sticker-msg-btn' : 'cchat__img-btn'}
                                         title={`点击查看大图：${att.name}`}
                                         onClick={() => setPreviewImage({ url: att.url, name: att.name })}
                                       >
@@ -1723,7 +1790,7 @@ export default function CommunityChatApp({
                   回复 <strong>{replyTarget?.sender.nickname ?? reply.nickname}</strong>：
                   {!replyTarget ? '原消息未加载' : replyTarget.deleted
                     ? '原消息已被管理员删除'
-                    : (replyTarget.content || `[${replyTarget.attachments.length} 个附件]`)}
+                    : (replyTarget.content || (isStickerOnlyMessage(replyTarget) ? '[表情包]' : `[${replyTarget.attachments.length} 个附件]`))}
                 </span>
                 <button type="button" aria-label="取消回复" onClick={() => setReply(null)}>×</button>
               </div>
@@ -1814,7 +1881,11 @@ export default function CommunityChatApp({
                 accountKey={accountKey}
                 container={chatRef}
                 disabled={sending}
+                favoriteStickers={favoriteStickers}
+                recentStickers={recentStickers}
                 onPick={insertEmoji}
+                onPickSticker={sticker => void handleSendSticker(sticker)}
+                onToggleFavoriteSticker={handleToggleFavoriteSticker}
               />
               <textarea
                 id={composerInputId}
@@ -1879,6 +1950,41 @@ export default function CommunityChatApp({
               复制文本
             </button>
           ) : null}
+          {(() => {
+            const stickerAtt = findPrimaryStickerAttachment(menuMessage)
+            const stickerItem = stickerAtt ? attachmentToStickerItem(stickerAtt) : null
+            if (!stickerItem) return null
+            const favorited = isStickerFavorited(favoriteStickers, stickerItem.url)
+            return (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cchat__menu-item"
+                  disabled={sending}
+                  onClick={() => {
+                    setContextMenu(null)
+                    void handleSendSticker(stickerItem)
+                  }}
+                >
+                  <WorkspaceIcon name="Smile" size={14} />
+                  再发一张
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cchat__menu-item"
+                  onClick={() => {
+                    handleToggleFavoriteSticker(stickerItem)
+                    setContextMenu(null)
+                  }}
+                >
+                  <WorkspaceIcon name="Heart" size={14} />
+                  {favorited ? '取消收藏表情' : '添加到收藏表情'}
+                </button>
+              </>
+            )
+          })()}
           <button
             type="button"
             role="menuitem"
@@ -1944,7 +2050,7 @@ export default function CommunityChatApp({
               <strong>{pendingMessage.sender.nickname}：</strong>
               {pendingMessage.deleted
                 ? `${formatTime(pendingMessage.createdAt)} 发送的消息。恢复后，所有群成员都能再次看到原文、附件和引用内容。`
-                : (pendingMessage.content || `[${pendingMessage.attachments.length} 个附件]`)}
+                : (pendingMessage.content || (isStickerOnlyMessage(pendingMessage) ? '[表情包]' : `[${pendingMessage.attachments.length} 个附件]`))}
             </p>
             {!pendingMessage.deleted && (
               <input
