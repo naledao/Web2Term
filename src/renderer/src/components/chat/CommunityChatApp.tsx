@@ -916,7 +916,8 @@ export default function CommunityChatApp({
           </span>
           <div className="cchat__title-text">
             <h1>
-              {room?.name || 'Web2Term 交流群'}
+              <span className="cchat__title-name">{room?.name || 'Web2Term 交流群'}</span>
+              <span className="cchat__beta-badge" title="交流群处于 Beta 测试阶段，功能与体验仍在持续完善中">Beta</span>
               {isAdmin ? <span className="cchat__admin-badge">管理员</span> : null}
             </h1>
             <p>{room?.description || '所有 Web2Term 登录用户的实时交流空间'}</p>
@@ -956,7 +957,10 @@ export default function CommunityChatApp({
       {!signedIn ? (
         <div className="cchat__gate">
           <div className="cchat__gate-card">
-            <h2>登录 Web2Term 交流群</h2>
+            <h2>
+              <span>登录 Web2Term 交流群</span>
+              <span className="cchat__beta-badge" title="交流群处于 Beta 测试阶段，功能与体验仍在持续完善中">Beta</span>
+            </h2>
             <p>{forceLogin || auth?.status === 'expired' ? '登录已失效，请重新登录。' : (authError || '登录后即可参与群聊、接收实时消息。')}</p>
             {auth ? (
               <BackendLoginForm
