@@ -629,12 +629,13 @@ export default function WorkspaceApp(): ReactElement {
           <strong className="workbench-session-title" title={activeGroup?.title ?? activeSession?.title}>{activeGroup?.title ?? activeSession?.title}</strong>
           <button
             type="button"
-            className="workspace__release-notes-button"
-            title={chatBadge.onlineUsers > 0 ? `交流群（${chatBadge.onlineUsers} 人在线）` : '打开 Web2Term 交流群'}
-            aria-label={`交流群${chatBadge.unreadCount > 0 ? `，${chatBadge.unreadCount} 条未读` : ''}`}
+            className="workspace__release-notes-button workspace__community-chat-button"
+            title={chatBadge.onlineUsers > 0 ? `交流群（Beta · ${chatBadge.onlineUsers} 人在线）` : '打开 Web2Term 交流群（Beta）'}
+            aria-label={`交流群 Beta${chatBadge.unreadCount > 0 ? `，${chatBadge.unreadCount} 条未读` : ''}`}
             onClick={() => void window.api.openCommunityChatWindow()}
           >
             <WorkspaceIcon name="Users" />
+            <span className="workspace__beta-badge" aria-hidden="true">Beta</span>
             {chatBadge.unreadCount > 0 ? (
               <span className="release-notes-badge" aria-hidden="true">
                 {chatBadge.unreadCount > 99 ? '99+' : chatBadge.unreadCount}

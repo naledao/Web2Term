@@ -55,3 +55,23 @@
   opacity: 1;
   -webkit-app-region: no-drag;
 }
+
+.workspace__community-chat-button {
+  gap: 4px;
+}
+
+.workspace__beta-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, var(--workbench-secondary, var(--accent)) 32%, transparent);
+  border-radius: 999px;
+  background: var(--secondary-soft, var(--accent-soft));
+  color: var(--workbench-secondary, var(--accent));
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}

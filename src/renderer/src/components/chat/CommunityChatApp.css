@@ -84,6 +84,14 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+
+.cchat__title-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cchat__title-text p {
@@ -125,8 +133,25 @@ html, body, #root {
 .cchat__dot--connecting { background: var(--busy); }
 .cchat__dot--disconnected { background: var(--danger); }
 
+.cchat__beta-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--workbench-secondary, var(--accent)) 32%, transparent);
+  border-radius: 999px;
+  background: var(--secondary-soft, var(--accent-soft));
+  color: var(--workbench-secondary, var(--accent));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}
+
 .cchat__admin-badge {
   display: inline-flex;
+  flex: none;
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
@@ -134,6 +159,7 @@ html, body, #root {
   font-weight: 600;
   background: var(--accent-soft);
   color: var(--accent);
+  white-space: nowrap;
 }
 
 .cchat__icon-btn {
@@ -278,6 +304,9 @@ html, body, #root {
 .cchat__gate-card h2 {
   margin: 0;
   font-size: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .cchat__gate-card > p {

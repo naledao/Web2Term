@@ -2016,7 +2016,7 @@ function openCommunityChatWindow(): void {
     height: 740,
     minWidth: 580,
     minHeight: 480,
-    title: `${APP_NAME} 交流群`,
+    title: `${APP_NAME} 交流群（Beta）`,
     show: false,
     autoHideMenuBar: true,
     backgroundColor: theme === 'dark' ? '#0b0b0b' : '#f5f7fb',
