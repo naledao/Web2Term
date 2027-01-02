@@ -28,6 +28,8 @@ type ChatStore interface {
 	ListChatMessages(context.Context, string, int64, int) ([]store.ChatMessage, bool, error)
 	SyncChatMessages(context.Context, string, int64, int64, int) ([]store.ChatMessage, []int64, bool, error)
 	SoftDeleteChatMessage(context.Context, int64, int64, string, int64) (store.ChatDeleteResult, error)
+	RestoreChatMessage(context.Context, int64, int64, int64) (store.ChatMessage, bool, error)
+	ListRestoredChatMessages(context.Context, string, int64, int64, int) ([]store.ChatMessage, bool, error)
 	GetChatReadState(context.Context, int64, string) (int64, int, error)
 	UpdateChatReadState(context.Context, int64, string, int64, int64) (int64, error)
 }
@@ -298,10 +300,17 @@ func (s *Server) chatSyncMessages(w http.ResponseWriter, r *http.Request) {
 		chatFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "同步群聊消息失败，请稍后重试")
 		return
 	}
+	restored, moreRestored, err := s.chat.store.ListRestoredChatMessages(r.Context(), roomID, afterID, deletedSince, limit)
+	if err != nil {
+		s.log.Error("chat restoration sync failed")
+		chatFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "同步已恢复消息失败，请稍后重试")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":       items,
 		"deletedIds":  deletedIDs,
-		"hasMore":     hasMore,
+		"restored":    restored,
+		"hasMore":     hasMore || moreRestored,
 		"onlineUsers": s.chat.hub.onlineUsers(roomID),
 		"serverTime":  s.chat.now().UnixMilli(),
 	})
@@ -559,15 +568,49 @@ func (s *Server) chatUpdateReadState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"lastReadMessageId": saved})
 }
 
+func chatMessageID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	rawID := r.PathValue("id")
+	messageID, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || messageID <= 0 || rawID != strconv.FormatInt(messageID, 10) {
+		chatFailure(w, http.StatusNotFound, "CHAT_MESSAGE_NOT_FOUND", "消息不存在")
+		return 0, false
+	}
+	return messageID, true
+}
+
+func (s *Server) chatRestoreMessage(w http.ResponseWriter, r *http.Request) {
+	admin, ok := s.requireAdminUser(w, r)
+	if !ok {
+		return
+	}
+	messageID, ok := chatMessageID(w, r)
+	if !ok {
+		return
+	}
+	msg, changed, err := s.chat.store.RestoreChatMessage(r.Context(), messageID, admin.ID, s.chat.now().UnixMilli())
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		chatFailure(w, http.StatusNotFound, "CHAT_MESSAGE_NOT_FOUND", "消息不存在")
+	case store.IsBusy(err):
+		chatFailure(w, http.StatusServiceUnavailable, "CHAT_BUSY", "服务繁忙，请稍后重试")
+	case err != nil:
+		s.log.Error("chat message restore failed", "messageId", messageID)
+		chatFailure(w, http.StatusInternalServerError, "INTERNAL_ERROR", "恢复消息失败，请稍后重试")
+	default:
+		writeJSON(w, http.StatusOK, msg)
+		if changed {
+			s.chat.hub.broadcast(msg.RoomID, map[string]any{"type": "message.restored", "payload": msg})
+		}
+	}
+}
+
 func (s *Server) chatDeleteMessage(w http.ResponseWriter, r *http.Request) {
 	admin, ok := s.requireAdminUser(w, r)
 	if !ok {
 		return
 	}
-	rawID := r.PathValue("id")
-	messageID, err := strconv.ParseInt(rawID, 10, 64)
-	if err != nil || messageID <= 0 || rawID != strconv.FormatInt(messageID, 10) {
-		chatFailure(w, http.StatusNotFound, "CHAT_MESSAGE_NOT_FOUND", "消息不存在")
+	messageID, ok := chatMessageID(w, r)
+	if !ok {
 		return
 	}
 

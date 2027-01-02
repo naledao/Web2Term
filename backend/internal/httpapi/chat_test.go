@@ -21,6 +21,81 @@ import (
 	"web2term/backend/internal/store"
 )
 
+type chatAdminFixture struct{ fixtureUsers }
+
+func (a chatAdminFixture) Authenticate(ctx context.Context, authorization string) (store.User, error) {
+	user, err := a.fixtureUsers.Authenticate(ctx, authorization)
+	if user.ID == 42 {
+		user.Role = roleAdmin
+	}
+	return user, err
+}
+
+type restoreFixture struct {
+	ChatStore
+	calls int
+}
+
+func (f *restoreFixture) RestoreChatMessage(_ context.Context, id, adminID, _ int64) (store.ChatMessage, bool, error) {
+	if adminID != 42 || id != 3 {
+		return store.ChatMessage{}, false, store.ErrNotFound
+	}
+	f.calls++
+	return store.ChatMessage{ID: id, RoomID: "lobby", Content: "restored"}, f.calls == 1, nil
+}
+
+func (f *restoreFixture) ListRestoredChatMessages(_ context.Context, room string, throughID, since int64, limit int) ([]store.ChatMessage, bool, error) {
+	if room != "lobby" || throughID != 8 || since != 100 || limit != 25 {
+		return nil, false, fmt.Errorf("unexpected sync arguments")
+	}
+	return []store.ChatMessage{{ID: 3, RoomID: room, Content: "restored"}}, false, nil
+}
+
+func TestChatRestorePermissionsAndPush(t *testing.T) {
+	api, db := fixture(t)
+	api.users = chatAdminFixture{}
+	f := &restoreFixture{ChatStore: db}
+	WithChat(f)(api)
+	h := api.Handler()
+	// Observe the hub queue directly. No sockets or network requests.
+	client := &chatClient{roomID: "lobby", send: make(chan []byte, 4), conn: &websocket.Conn{}}
+	if status := api.chat.hub.reserve(client); status != 0 {
+		t.Fatal(status)
+	}
+	defer api.chat.hub.leave(client)
+	for _, tc := range []struct {
+		id, token string
+		status    int
+	}{
+		{"3", "", 401}, {"3", "Bearer other", 403}, {"03", "Bearer owner", 404},
+		{"4", "Bearer owner", 404}, {"3", "Bearer owner", 200}, {"3", "Bearer owner", 200},
+	} {
+		resp := request(t, h, "POST", "/api/v1/chat/messages/"+tc.id+"/restore", "", tc.token)
+		if resp.Code != tc.status || (tc.status == 200 && !strings.Contains(resp.Body.String(), `"content":"restored"`)) {
+			t.Fatalf("expected %d, got %d: %s", tc.status, resp.Code, resp.Body)
+		}
+	}
+	if f.calls != 2 || len(client.send) != 1 {
+		t.Fatalf("unexpected restores: calls=%d broadcasts=%d", f.calls, len(client.send))
+	}
+	var event struct {
+		Type    string
+		Payload store.ChatMessage
+	}
+	if err := json.Unmarshal(<-client.send, &event); err != nil || event.Type != "message.restored" || event.Payload.ID != 3 || event.Payload.Content != "restored" {
+		t.Fatalf("unexpected push: %+v %v", event, err)
+	}
+	resp := request(t, h, "GET", "/api/v1/chat/rooms/lobby/sync?afterId=8&deletedSince=100&limit=25", "", "Bearer other")
+	var sync struct {
+		Items    []store.ChatMessage
+		Restored []store.ChatMessage
+	}
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &sync) != nil || len(sync.Items) != 0 ||
+		len(sync.Restored) != 1 || sync.Restored[0].ID != 3 || sync.Restored[0].Content != "restored" {
+		t.Fatalf("unexpected sync: %d %s", resp.Code, resp.Body)
+	}
+}
+
 type stubFileUploader struct {
 	prefix string
 	names  []string

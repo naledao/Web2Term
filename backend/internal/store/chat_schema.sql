@@ -34,6 +34,20 @@ CREATE INDEX IF NOT EXISTS idx_chat_message_room_deleted
     ON chat_message (room_id, deleted_at)
     WHERE deleted_at IS NOT NULL;
 
+-- Archive each completed deletion before clearing the active moderation fields.
+CREATE TABLE IF NOT EXISTS chat_message_restore (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id    INTEGER NOT NULL REFERENCES chat_message (id) ON DELETE CASCADE,
+    deleted_at    INTEGER NOT NULL,
+    deleted_by    INTEGER REFERENCES user_account (id) ON DELETE SET NULL,
+    delete_reason TEXT,
+    restored_at   INTEGER NOT NULL,
+    restored_by   INTEGER REFERENCES user_account (id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_message_restore_time
+    ON chat_message_restore (restored_at, message_id);
+
 CREATE TABLE IF NOT EXISTS chat_read_state (
     user_id              INTEGER NOT NULL,
     room_id              TEXT NOT NULL,

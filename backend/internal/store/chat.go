@@ -268,7 +268,7 @@ func (s *Store) SyncChatMessages(ctx context.Context, roomID string, afterID, de
 			SELECT id FROM chat_message
 			WHERE room_id = ? AND deleted_at IS NOT NULL AND deleted_at >= ?
 			ORDER BY deleted_at ASC, id ASC
-			LIMIT 500`,
+			LIMIT 501`,
 			roomID, deletedSince,
 		)
 		if err != nil {
@@ -279,6 +279,10 @@ func (s *Store) SyncChatMessages(ctx context.Context, roomID string, afterID, de
 			if err := rows.Scan(&id); err != nil {
 				rows.Close()
 				return nil, nil, false, err
+			}
+			if len(deletedIDs) == 500 {
+				hasMore = true
+				break
 			}
 			deletedIDs = append(deletedIDs, id)
 		}
@@ -339,6 +343,73 @@ func (s *Store) SoftDeleteChatMessage(ctx context.Context, messageID, adminUserI
 		DeletedAt:      now,
 		AlreadyDeleted: false,
 	}, nil
+}
+
+// RestoreChatMessage returns the current message and whether this request changed it.
+func (s *Store) RestoreChatMessage(ctx context.Context, messageID, adminUserID, now int64) (ChatMessage, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO chat_message_restore (message_id, deleted_at, deleted_by, delete_reason, restored_at, restored_by)
+		SELECT id, deleted_at, deleted_by, delete_reason, ?, ?
+		FROM chat_message WHERE id = ? AND deleted_at IS NOT NULL`, now, adminUserID, messageID)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	if changed > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_message SET deleted_at = NULL, deleted_by = NULL, delete_reason = NULL
+			WHERE id = ?`, messageID); err != nil {
+			return ChatMessage{}, false, err
+		}
+	}
+	msg, err := scanChatMessage(tx.QueryRowContext(ctx, chatMessageSelect+` WHERE m.id = ?`, messageID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChatMessage{}, false, ErrNotFound
+	}
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ChatMessage{}, false, err
+	}
+	return msg, changed > 0, nil
+}
+
+// Only return still-visible messages at or before the client's cursor.
+// More recent messages are already included in the normal sync page.
+func (s *Store) ListRestoredChatMessages(ctx context.Context, roomID string, throughID, since int64, limit int) ([]ChatMessage, bool, error) {
+	items := make([]ChatMessage, 0)
+	if since == 0 || throughID == 0 {
+		return items, false, nil
+	}
+	rows, err := s.db.QueryContext(ctx, chatMessageSelect+`
+		WHERE m.room_id = ? AND m.id <= ? AND m.deleted_at IS NULL
+		  AND m.id IN (SELECT message_id FROM chat_message_restore WHERE restored_at >= ?)
+		ORDER BY m.id LIMIT ?`, roomID, throughID, since, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if len(items) == limit {
+			return items, true, nil
+		}
+		msg, err := scanChatMessage(rows)
+		if err != nil {
+			return nil, false, err
+		}
+		items = append(items, msg)
+	}
+	return items, false, rows.Err()
 }
 
 func (s *Store) GetChatReadState(ctx context.Context, userID int64, roomID string) (int64, int, error) {

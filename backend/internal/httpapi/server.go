@@ -159,6 +159,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/chat/rooms/{roomId}/attachments", s.chatUploadAttachments)
 		mux.HandleFunc("POST /api/v1/chat/rooms/{roomId}/read", s.chatUpdateReadState)
 		mux.HandleFunc("DELETE /api/v1/chat/messages/{id}", s.chatDeleteMessage)
+		mux.HandleFunc("POST /api/v1/chat/messages/{id}/restore", s.chatRestoreMessage)
 		mux.HandleFunc("GET /ws/chat", s.chatSocket)
 	}
 	mux.HandleFunc("POST /api/user/login/code", s.loginCode)

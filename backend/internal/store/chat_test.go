@@ -2,9 +2,77 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 )
+
+func TestChatRestoreAndReply(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "chat.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO user_account (id, public_id, email, nickname, role) VALUES
+		(1, 'alice', 'alice@example.invalid', 'Alice', 'USER'),
+		(2, 'admin', 'admin@example.invalid', 'Admin', 'ADMIN')`); err != nil {
+		t.Fatal(err)
+	}
+	const room = DefaultChatRoomID
+	original, err := db.CreateChatMessage(ctx, room, 1, ChatMessageInput{
+		Content: "原文😊", Attachments: []ChatAttachment{{Name: "photo.png", Kind: "image"}},
+	}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SoftDeleteChatMessage(ctx, original.ID, 2, "test reason", 200); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := db.CreateChatMessage(ctx, room, 1, ChatMessageInput{Content: "回复", ReplyToID: &original.ID}, 300)
+	if err != nil || reply.ReplyTo == nil || !reply.ReplyTo.Deleted || reply.ReplyTo.Content != "" || reply.ReplyTo.AttachmentCount != 0 {
+		t.Fatalf("deleted quote must remain redacted: %+v %v", reply.ReplyTo, err)
+	}
+	msg, changed, err := db.RestoreChatMessage(ctx, original.ID, 2, 400)
+	if err != nil || !changed || msg.Deleted || msg.DeletedAt != nil || msg.ID != original.ID || msg.Content != original.Content ||
+		msg.CreatedAt != original.CreatedAt || len(msg.Attachments) != 1 || msg.Attachments[0] != original.Attachments[0] {
+		t.Fatalf("unexpected restored message: %+v %v", msg, err)
+	}
+	if _, changed, err := db.RestoreChatMessage(ctx, original.ID, 2, 500); err != nil || changed {
+		t.Fatalf("restore was not idempotent: changed=%v err=%v", changed, err)
+	}
+	if _, _, err := db.RestoreChatMessage(ctx, 999, 2, 500); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing message: %v", err)
+	}
+	var records int
+	if err := db.db.QueryRowContext(ctx, `SELECT count(*) FROM chat_message_restore
+		WHERE message_id = ? AND deleted_by = 2 AND deleted_at = 200 AND delete_reason = 'test reason'
+		AND restored_by = 2 AND restored_at = 400`, original.ID).Scan(&records); err != nil || records != 1 {
+		t.Fatalf("missing audit record: count=%d err=%v", records, err)
+	}
+	items, _, err := db.ListChatMessages(ctx, room, 0, 20)
+	if err != nil || len(items) != 2 || items[1].ReplyTo == nil || items[1].ReplyTo.Deleted ||
+		items[1].ReplyTo.Content != original.Content || items[1].ReplyTo.AttachmentCount != 1 {
+		t.Fatalf("quote not restored: %+v %v", items, err)
+	}
+	checkSync := func(since int64, count int) {
+		t.Helper()
+		items, more, err := db.ListRestoredChatMessages(ctx, room, reply.ID, since, 10)
+		if err != nil || more || len(items) != count || (count > 0 && items[0].ID != original.ID) {
+			t.Fatalf("sync since %d: %+v %v", since, items, err)
+		}
+	}
+	checkSync(400, 1)
+	checkSync(401, 0)
+	if _, err := db.SoftDeleteChatMessage(ctx, original.ID, 2, "again", 600); err != nil {
+		t.Fatal(err)
+	}
+	checkSync(200, 0)
+	if _, changed, err := db.RestoreChatMessage(ctx, original.ID, 2, 700); err != nil || !changed {
+		t.Fatalf("second cycle: %v %v", changed, err)
+	}
+	checkSync(200, 1)
+}
 
 func TestChatStoreLifecycleAndSoftDelete(t *testing.T) {
 	ctx := context.Background()
